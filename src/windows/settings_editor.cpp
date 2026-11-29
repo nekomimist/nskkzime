@@ -17,6 +17,7 @@ SettingsCheck check_settings_draft(const AppSettings& settings) {
         validate_zenz_settings(settings.zenz, true);
         validate_tsf_log_settings(settings.tsf_log, true);
         result.valid = !dictionaries.failed && !romaji.failed;
+        result.has_warnings = dictionaries.has_warnings;
         if (settings.zenz.enabled)
             result.report += L"\r\nモデル・サーバーの存在を確認しました。CPU/OSとの互換性は推論サーバーの起動時に検査します。推論動作の検証は含みません。";
         result.report = (result.valid ? L"検査が完了しました。\r\n"

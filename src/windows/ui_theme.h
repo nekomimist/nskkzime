@@ -36,6 +36,10 @@ struct UiTheme {
     COLORREF ai_badge_text = RGB(0, 90, 170);
     COLORREF warning_accent = RGB(196, 43, 28);
     COLORREF warning_bg = RGB(253, 238, 236);
+    COLORREF success_accent = RGB(15, 123, 15);
+    COLORREF success_bg = RGB(223, 246, 221);
+    COLORREF caution_accent = RGB(157, 93, 0);
+    COLORREF caution_bg = RGB(255, 244, 206);
     COLORREF notice_accent = RGB(0, 103, 192);
 };
 
@@ -58,6 +62,15 @@ ModePalette mode_palette(const UiTheme& theme, Mode mode) noexcept;
 // software border inside the client area.
 bool apply_popup_frame(HWND window, const UiTheme& theme, PopupCorner corner) noexcept;
 
+// Applies Windows 10/11 immersive dark title bar and optional Windows 11
+// caption/text colors to a standard top-level window.
+void apply_window_theme(HWND window, const UiTheme& theme) noexcept;
+
+// Applies Explorer / DarkMode_Explorer (or DarkMode_CFD for comboboxes) via
+// dynamically loaded uxtheme.dll so standard scrollbars, edits, lists and
+// comboboxes match the active theme without hard-linking uxtheme.
+void apply_control_theme(HWND control, const UiTheme& theme, bool combobox = false) noexcept;
+
 // Offscreen 32bpp BGRA surface for flicker-free double-buffered GDI painting
 // with analytically anti-aliased rounded rectangles and strokes.
 class SurfaceCanvas {
@@ -76,7 +89,8 @@ public:
     void fill_rect(RECT rect, COLORREF color, std::uint8_t alpha = 255) noexcept;
     void fill_rounded_rect(RECT rect, float radius, COLORREF color, std::uint8_t alpha = 255) noexcept;
     void stroke_rounded_rect(RECT rect, float radius, float thickness, COLORREF color, std::uint8_t alpha = 255) noexcept;
-    void present() const noexcept;
+    void draw_line(float x0, float y0, float x1, float y1, float thickness, COLORREF color, std::uint8_t alpha = 255) noexcept;
+    void present(int dest_x = 0, int dest_y = 0) const noexcept;
 
 private:
     void blend_pixel(int x, int y, COLORREF color, std::uint8_t alpha) noexcept;

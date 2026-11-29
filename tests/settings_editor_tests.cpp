@@ -1,4 +1,5 @@
 #include "settings_editor.h"
+#include "settings_gui_model.h"
 #include "local_storage.h"
 #include "learning_ipc.h"
 #include <fstream>
@@ -171,8 +172,11 @@ int wmain(int argc, wchar_t** argv) {
              write_file_atomic(source, "かな /仮名/\nbroken\n");
              settings.dictionaries = {source};
              const auto checked = check_settings_draft(settings);
-             check(checked.valid && checked.report.find(L"不正行 1") != std::wstring::npos,
+             check(checked.valid && checked.has_warnings && checked.report.find(L"不正行 1") != std::wstring::npos,
                    "partial dictionary warning lost");
+             settings.dictionaries = {dictionary};
+             const auto clean = check_settings_draft(settings);
+             check(clean.valid && !clean.has_warnings, "clean dictionary falsely marked with warnings");
          }},
         {"outside-update-create-delete-conflicts",
          [&] {
@@ -216,6 +220,67 @@ int wmain(int argc, wchar_t** argv) {
              std::string text;
              std::getline(input, text);
              check(text == "version=unknown", "bad settings overwritten");
+         }},
+        {"settings-gui-model-helpers",
+         [&] {
+             using namespace nskkzime::windows::settings_ui;
+             check(first_non_empty_line(L"\r\n  \t \r\n  先頭行 \t\r\n2行目") == L"先頭行",
+                   "first_non_empty_line did not trim blank lines");
+             check(first_non_empty_line(L"   \r\n\t").empty(), "blank text returned non-empty line");
+
+             const auto auto_banner = make_info_banner(InfoSeverity::Error, L"", L"\n詳細1\r\n詳細2", true);
+             check(auto_banner.summary == L"詳細1" && auto_banner.auto_expand, "banner fallback summary failed");
+             const std::wstring huge(70000, L'a');
+             check(make_info_banner(InfoSeverity::Info, L"ok", huge).details.size() == 60000,
+                   "banner details not capped");
+
+             const auto check_warn = make_check_result_banner(false, true, true, L"不正行 1");
+             check(check_warn.severity == InfoSeverity::Warning && check_warn.auto_expand &&
+                       check_warn.summary.find(L"警告あり") != std::wstring::npos &&
+                       check_warn.summary.find(L"問題ありません") == std::wstring::npos,
+                   "check warning banner misreported status");
+             const auto save_warn = make_check_result_banner(true, true, true, L"不正行 1");
+             check(save_warn.severity == InfoSeverity::Warning && save_warn.auto_expand &&
+                       save_warn.summary.find(L"警告あり") != std::wstring::npos,
+                   "save warning banner misreported status");
+             const auto check_ok = make_check_result_banner(false, true, false, L"ok");
+             check(check_ok.severity == InfoSeverity::Success && !check_ok.auto_expand &&
+                       check_ok.summary.find(L"問題ありません") != std::wstring::npos,
+                   "clean check banner incorrect");
+             check(!has_unsaved_editor_input(false, L"") && has_unsaved_editor_input(false, L"MyEditor.exe") &&
+                       has_unsaved_editor_input(true, L""),
+                   "unsaved editor input detection incorrect");
+
+             check(parse_setting_number<unsigned>(L"1", L"回数", 1, 99) == 1 &&
+                       parse_setting_number<unsigned>(L"99", L"回数", 1, 99) == 99,
+                   "unsigned boundary parsing failed");
+             rejects([] { (void)parse_setting_number<unsigned>(L"0", L"回数", 1, 99); });
+             rejects([] { (void)parse_setting_number<unsigned>(L"-1", L"回数", 1, 99); });
+             rejects([] { (void)parse_setting_number<unsigned>(L" 10 ", L"回数", 1, 99); });
+             rejects([] { (void)parse_setting_number<unsigned>(L"12abc", L"回数", 1, 99); });
+             check(parse_setting_number<float>(L"2.5", L"差", 0.0f, 100.0f) == 2.5f, "float parsing failed");
+             check(parse_setting_number<float>(L"1e2", L"差", 0.0f, 100.0f) == 100.0f, "scientific float parsing failed");
+             rejects([] { (void)parse_setting_number<float>(L"100.5", L"差", 0.0f, 100.0f); });
+             rejects([] { (void)parse_setting_number<float>(L"nan", L"差", 0.0f, 100.0f); });
+             rejects([] { (void)parse_setting_number<float>(L"inf", L"差", 0.0f, 100.0f); });
+
+             const std::vector<std::filesystem::path> existing = {L"C:\\a.skk"};
+             const auto merged_dicts = merge_dictionary_paths(existing, {L"C:\\a.skk", L"c:\\A.SKK", L"C:\\b.skk", L""});
+             check(merged_dicts.paths.size() == 2 && merged_dicts.added == 1 && merged_dicts.selected == 1,
+                   "dictionary merge deduplication failed");
+             std::vector<std::filesystem::path> too_many;
+             for (int i = 0; i < 33; ++i) too_many.emplace_back(L"C:\\d" + std::to_wstring(i) + L".skk");
+             rejects([&] { (void)merge_dictionary_paths({}, too_many); });
+
+             const auto merged_excl = merge_off_key_exclusions({L"Code.exe"}, {L"CODE.EXE", L"wt.exe"});
+             check(merged_excl.names == std::vector<std::wstring>{L"Code.exe", L"wt.exe"} &&
+                       merged_excl.changed && merged_excl.selected == 1,
+                   "off-key merge case-insensitive deduplication failed");
+             const auto unchanged_excl = merge_off_key_exclusions({L"Code.exe"}, {L"code.exe"});
+             check(!unchanged_excl.changed && unchanged_excl.selected == 0,
+                   "off-key duplicate unexpectedly marked changed");
+             rejects([] { (void)merge_off_key_exclusions({}, {L"C:\\Code.exe"}); });
+             rejects([] { (void)merge_off_key_exclusions({}, {L"*.exe"}); });
          }}};
     for (const auto& [name, run] : cases)
         try {

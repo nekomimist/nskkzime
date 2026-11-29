@@ -9,8 +9,11 @@ namespace {
 constexpr DWORD dwm_immersive_dark_mode = 20;
 constexpr DWORD dwm_window_corner_preference = 33;
 constexpr DWORD dwm_border_color = 34;
+constexpr DWORD dwm_caption_color = 35;
+constexpr DWORD dwm_text_color = 36;
 constexpr DWORD dwm_corner_round = 2;
 constexpr DWORD dwm_corner_round_small = 3;
+constexpr COLORREF dwm_color_default = 0xffffffffu;
 
 // Load dwmapi dynamically so minimal AppContainer processes never fail DLL
 // initialization if DWM cannot initialize inside the sandbox.
@@ -158,6 +161,10 @@ UiTheme make_ui_theme(bool dark, bool high_contrast, COLORREF accent) noexcept {
         theme.ai_badge_text = window_text;
         theme.warning_accent = highlight;
         theme.warning_bg = window;
+        theme.success_accent = highlight;
+        theme.success_bg = window;
+        theme.caution_accent = highlight;
+        theme.caution_bg = window;
         theme.notice_accent = highlight;
         return theme;
     }
@@ -184,6 +191,10 @@ UiTheme make_ui_theme(bool dark, bool high_contrast, COLORREF accent) noexcept {
         theme.ai_badge_text = blend_color(accent, RGB(255, 255, 255), 80);
         theme.warning_accent = RGB(255, 153, 164);
         theme.warning_bg = RGB(68, 39, 38);
+        theme.success_accent = RGB(108, 203, 95);
+        theme.success_bg = RGB(57, 61, 27);
+        theme.caution_accent = RGB(252, 225, 0);
+        theme.caution_bg = RGB(67, 53, 25);
         theme.notice_accent = accent;
     } else {
         theme.surface = RGB(252, 252, 252);
@@ -205,6 +216,10 @@ UiTheme make_ui_theme(bool dark, bool high_contrast, COLORREF accent) noexcept {
         theme.ai_badge_text = blend_color(accent, RGB(0, 0, 0), 36);
         theme.warning_accent = RGB(196, 43, 28);
         theme.warning_bg = RGB(253, 238, 236);
+        theme.success_accent = RGB(15, 123, 15);
+        theme.success_bg = RGB(223, 246, 221);
+        theme.caution_accent = RGB(157, 93, 0);
+        theme.caution_bg = RGB(255, 244, 206);
         theme.notice_accent = accent;
     }
     return theme;
@@ -250,6 +265,34 @@ bool apply_popup_frame(HWND window, const UiTheme& theme, PopupCorner corner) no
     dwm.set_window_attribute(window, dwm_border_color, &border_color, sizeof(border_color));
     const DWORD preference = corner == PopupCorner::RoundSmall ? dwm_corner_round_small : dwm_corner_round;
     return SUCCEEDED(dwm.set_window_attribute(window, dwm_window_corner_preference, &preference, sizeof(preference)));
+}
+
+void apply_window_theme(HWND window, const UiTheme& theme) noexcept {
+    if (!window) return;
+    const DwmLibrary dwm;
+    const BOOL dark_mode = theme.dark ? TRUE : FALSE;
+    dwm.set_window_attribute(window, dwm_immersive_dark_mode, &dark_mode, sizeof(dark_mode));
+    const COLORREF caption = theme.high_contrast ? dwm_color_default : theme.surface_secondary;
+    const COLORREF text = theme.high_contrast ? dwm_color_default : theme.text;
+    dwm.set_window_attribute(window, dwm_caption_color, &caption, sizeof(caption));
+    dwm.set_window_attribute(window, dwm_text_color, &text, sizeof(text));
+}
+
+void apply_control_theme(HWND control, const UiTheme& theme, bool combobox) noexcept {
+    if (!control) return;
+    const HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!ux) return;
+    using SetThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+    if (const auto set_theme = reinterpret_cast<SetThemeFn>(GetProcAddress(ux, "SetWindowTheme"))) {
+        if (theme.high_contrast) {
+            set_theme(control, nullptr, nullptr);
+        } else if (theme.dark) {
+            set_theme(control, combobox ? L"DarkMode_CFD" : L"DarkMode_Explorer", nullptr);
+        } else {
+            set_theme(control, L"Explorer", nullptr);
+        }
+    }
+    FreeLibrary(ux);
 }
 
 SurfaceCanvas::SurfaceCanvas(HDC target, int width, int height) noexcept
@@ -402,9 +445,37 @@ void SurfaceCanvas::stroke_rounded_rect(RECT rect, float radius, float thickness
     }
 }
 
-void SurfaceCanvas::present() const noexcept {
+void SurfaceCanvas::draw_line(float x0, float y0, float x1, float y1, float thickness, COLORREF color, std::uint8_t alpha) noexcept {
+    if (!valid() || alpha == 0 || thickness <= 0.0f) return;
+    const float half_w = thickness * 0.5f;
+    const float pad = half_w + 1.5f;
+    const int min_x = std::max<int>(0, static_cast<int>(std::floor(std::min(x0, x1) - pad)));
+    const int max_x = std::min<int>(width_ - 1, static_cast<int>(std::ceil(std::max(x0, x1) + pad)));
+    const int min_y = std::max<int>(0, static_cast<int>(std::floor(std::min(y0, y1) - pad)));
+    const int max_y = std::min<int>(height_ - 1, static_cast<int>(std::ceil(std::max(y0, y1) + pad)));
+    const float dx = x1 - x0;
+    const float dy = y1 - y0;
+    const float len_sq = dx * dx + dy * dy;
+    for (int y = min_y; y <= max_y; ++y) {
+        const float py = static_cast<float>(y) + 0.5f;
+        for (int x = min_x; x <= max_x; ++x) {
+            const float px = static_cast<float>(x) + 0.5f;
+            float t = 0.0f;
+            if (len_sq > 1e-6f) t = std::clamp(((px - x0) * dx + (py - y0) * dy) / len_sq, 0.0f, 1.0f);
+            const float cx = x0 + t * dx;
+            const float cy = y0 + t * dy;
+            const float dist = std::hypot(px - cx, py - cy);
+            const float cov = std::clamp(half_w + 0.5f - dist, 0.0f, 1.0f);
+            if (cov <= 0.0f) continue;
+            const auto eff = static_cast<std::uint8_t>(std::lround(cov * static_cast<float>(alpha)));
+            blend_pixel(x, y, color, eff);
+        }
+    }
+}
+
+void SurfaceCanvas::present(int dest_x, int dest_y) const noexcept {
     if (!valid()) return;
-    BitBlt(target_, 0, 0, width_, height_, dc_, 0, 0, SRCCOPY);
+    BitBlt(target_, dest_x, dest_y, width_, height_, dc_, 0, 0, SRCCOPY);
 }
 
 HICON create_mode_tray_icon(std::wstring_view text, std::wstring_view font_face,
