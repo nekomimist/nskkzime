@@ -165,8 +165,32 @@ void ui_theme_and_icon_tests() {
     const auto hc = make_ui_theme(false, true, RGB(0, 103, 192));
     check(!light.dark && dark.dark && hc.high_contrast, "theme flags incorrect");
     check(light.surface != dark.surface && light.text != dark.text, "light and dark surfaces did not differ");
-    check(hc.surface == GetSysColor(COLOR_WINDOW) && hc.selection_bg == GetSysColor(COLOR_HIGHLIGHT),
+    check(light.success_bg != dark.success_bg && light.caution_bg != dark.caution_bg &&
+          light.success_accent != light.warning_accent, "semantic banner colors did not differ");
+    check(hc.surface == GetSysColor(COLOR_WINDOW) && hc.selection_bg == GetSysColor(COLOR_HIGHLIGHT) &&
+          hc.success_bg == GetSysColor(COLOR_WINDOW) && hc.caution_bg == GetSysColor(COLOR_WINDOW),
         "high contrast did not fall back to system colors");
+
+    if (const HDC screen = GetDC(nullptr)) {
+        SurfaceCanvas line_canvas(screen, 24, 24);
+        check(line_canvas.valid(), "SurfaceCanvas creation failed");
+        line_canvas.clear(RGB(0, 0, 0));
+        line_canvas.draw_line(4.0f, 12.0f, 10.0f, 18.0f, 2.0f, RGB(255, 255, 255));
+        line_canvas.draw_line(10.0f, 18.0f, 20.0f, 6.0f, 2.0f, RGB(255, 255, 255));
+        const COLORREF mid = GetPixel(line_canvas.dc(), 10, 18);
+        const COLORREF corner = GetPixel(line_canvas.dc(), 0, 0);
+        check(mid != RGB(0, 0, 0) && corner == RGB(0, 0, 0), "SurfaceCanvas::draw_line did not render expected pixels");
+        ReleaseDC(nullptr, screen);
+    }
+
+    if (const HWND probe = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr)) {
+        for (const auto& t : {light, dark, hc}) {
+            apply_window_theme(probe, t);
+            apply_control_theme(probe, t, false);
+            apply_control_theme(probe, t, true);
+        }
+        DestroyWindow(probe);
+    }
 
     const auto p_hira = mode_palette(light, Mode::Hiragana);
     const auto p_kata = mode_palette(light, Mode::Katakana);
