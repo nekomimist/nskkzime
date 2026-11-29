@@ -9,6 +9,7 @@
 #define IDC_CHECK 1006
 #define IDC_RELOAD 1007
 #define IDC_PREVIEW 1008
+#define IDC_NAV_LIST 1009
 
 // Page 0: Appearance
 #define IDC_CANDIDATE_SHOW_AFTER 1100

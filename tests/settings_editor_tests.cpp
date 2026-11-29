@@ -172,8 +172,11 @@ int wmain(int argc, wchar_t** argv) {
              write_file_atomic(source, "かな /仮名/\nbroken\n");
              settings.dictionaries = {source};
              const auto checked = check_settings_draft(settings);
-             check(checked.valid && checked.report.find(L"不正行 1") != std::wstring::npos,
+             check(checked.valid && checked.has_warnings && checked.report.find(L"不正行 1") != std::wstring::npos,
                    "partial dictionary warning lost");
+             settings.dictionaries = {dictionary};
+             const auto clean = check_settings_draft(settings);
+             check(clean.valid && !clean.has_warnings, "clean dictionary falsely marked with warnings");
          }},
         {"outside-update-create-delete-conflicts",
          [&] {
@@ -230,6 +233,23 @@ int wmain(int argc, wchar_t** argv) {
              const std::wstring huge(70000, L'a');
              check(make_info_banner(InfoSeverity::Info, L"ok", huge).details.size() == 60000,
                    "banner details not capped");
+
+             const auto check_warn = make_check_result_banner(false, true, true, L"不正行 1");
+             check(check_warn.severity == InfoSeverity::Warning && check_warn.auto_expand &&
+                       check_warn.summary.find(L"警告あり") != std::wstring::npos &&
+                       check_warn.summary.find(L"問題ありません") == std::wstring::npos,
+                   "check warning banner misreported status");
+             const auto save_warn = make_check_result_banner(true, true, true, L"不正行 1");
+             check(save_warn.severity == InfoSeverity::Warning && save_warn.auto_expand &&
+                       save_warn.summary.find(L"警告あり") != std::wstring::npos,
+                   "save warning banner misreported status");
+             const auto check_ok = make_check_result_banner(false, true, false, L"ok");
+             check(check_ok.severity == InfoSeverity::Success && !check_ok.auto_expand &&
+                       check_ok.summary.find(L"問題ありません") != std::wstring::npos,
+                   "clean check banner incorrect");
+             check(!has_unsaved_editor_input(false, L"") && has_unsaved_editor_input(false, L"MyEditor.exe") &&
+                       has_unsaved_editor_input(true, L""),
+                   "unsaved editor input detection incorrect");
 
              check(parse_setting_number<unsigned>(L"1", L"回数", 1, 99) == 1 &&
                        parse_setting_number<unsigned>(L"99", L"回数", 1, 99) == 99,

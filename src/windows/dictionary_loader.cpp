@@ -32,6 +32,9 @@ LoadedDictionaries load_dictionaries(const SettingsConfiguration& configuration,
             } else { auto parsed=SkkDictionary::load(path); report=parsed->report(); dictionary=std::move(parsed); }
             loaded.status += L"\r\n   読み込み済み: " + std::to_wstring(report.entries) + L"見出し / " +
                 std::to_wstring(report.candidates) + L"候補（" + wide_message(encoding_name(report.encoding)) + L"）" + cache_status;
+            if (report.malformed_lines || report.unsupported_candidates || !report.diagnostics.empty()) {
+                loaded.has_warnings = true;
+            }
             if (report.malformed_lines || report.unsupported_candidates)
                 loaded.status += L" / 不正行 " + std::to_wstring(report.malformed_lines) + L" / 未対応候補 " + std::to_wstring(report.unsupported_candidates);
             for (const auto& diagnostic : report.diagnostics) loaded.status += L"\r\n   " + wide_message(diagnostic);

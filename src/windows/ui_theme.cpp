@@ -473,9 +473,9 @@ void SurfaceCanvas::draw_line(float x0, float y0, float x1, float y1, float thic
     }
 }
 
-void SurfaceCanvas::present() const noexcept {
+void SurfaceCanvas::present(int dest_x, int dest_y) const noexcept {
     if (!valid()) return;
-    BitBlt(target_, 0, 0, width_, height_, dc_, 0, 0, SRCCOPY);
+    BitBlt(target_, dest_x, dest_y, width_, height_, dc_, 0, 0, SRCCOPY);
 }
 
 HICON create_mode_tray_icon(std::wstring_view text, std::wstring_view font_face,

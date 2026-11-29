@@ -90,7 +90,7 @@ public:
     void fill_rounded_rect(RECT rect, float radius, COLORREF color, std::uint8_t alpha = 255) noexcept;
     void stroke_rounded_rect(RECT rect, float radius, float thickness, COLORREF color, std::uint8_t alpha = 255) noexcept;
     void draw_line(float x0, float y0, float x1, float y1, float thickness, COLORREF color, std::uint8_t alpha = 255) noexcept;
-    void present() const noexcept;
+    void present(int dest_x = 0, int dest_y = 0) const noexcept;
 
 private:
     void blend_pixel(int x, int y, COLORREF color, std::uint8_t alpha) noexcept;

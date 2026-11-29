@@ -122,7 +122,7 @@ if(WIN32)
   target_link_libraries(nskkzime_settings_editor PUBLIC nskkzime_runtime)
   add_executable(nskkzime_settings WIN32 src/tools/settings_gui.cpp src/tools/settings_gui.rc src/tools/settings_gui.manifest
     src/windows/app_icon.rc)
-  target_link_libraries(nskkzime_settings PRIVATE nskkzime_settings_editor nskkzime_ui_theme comctl32 user32 gdi32 shell32)
+  target_link_libraries(nskkzime_settings PRIVATE nskkzime_settings_editor nskkzime_ui_theme comctl32 user32 gdi32 shell32 oleaut32 uiautomationcore)
   add_library(nskkzime_dictionary_manager STATIC src/windows/dictionary_manager.cpp)
   target_link_libraries(nskkzime_dictionary_manager PUBLIC nskkzime_runtime)
   add_executable(nskkzime_dictionary_gui WIN32 src/tools/dictionary_gui.cpp src/tools/dictionary_gui.rc src/tools/dictionary_gui.manifest)

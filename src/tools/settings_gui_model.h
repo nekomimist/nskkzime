@@ -52,6 +52,34 @@ inline InfoBanner make_info_banner(InfoSeverity severity, std::wstring summary, 
     return {severity, std::move(summary), std::move(details), auto_expand};
 }
 
+inline InfoBanner make_check_result_banner(bool saved, bool valid, bool has_warnings, std::wstring report) {
+    if (!valid) {
+        return make_info_banner(InfoSeverity::Error,
+            L"設定に問題が見つかりました（詳細を確認してください）。", std::move(report), true);
+    }
+    if (saved) {
+        const std::wstring details =
+            L"保存しました。IME を使うアプリを終了して起動し直すと反映されます。\r\n\r\n" + report;
+        if (has_warnings) {
+            return make_info_banner(InfoSeverity::Warning,
+                L"設定を保存しました（警告あり・詳細を確認してください）。反映には IME を使うアプリを再起動してください。",
+                details, true);
+        }
+        return make_info_banner(InfoSeverity::Success,
+            L"設定を保存しました。反映には IME を使うアプリを再起動してください。", details, false);
+    }
+    if (has_warnings) {
+        return make_info_banner(InfoSeverity::Warning,
+            L"検査が完了しました（警告あり・詳細を確認してください）。", std::move(report), true);
+    }
+    return make_info_banner(InfoSeverity::Success,
+        L"検査が完了しました（問題ありません）。", std::move(report), false);
+}
+
+inline bool has_unsaved_editor_input(bool dirty, std::wstring_view pending_off_key_name) noexcept {
+    return dirty || !pending_off_key_name.empty();
+}
+
 template <class T>
 T parse_setting_number(std::wstring_view raw, std::wstring_view label, T minimum, T maximum) {
     const auto text = utf8_message(raw);

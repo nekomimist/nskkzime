@@ -10,8 +10,10 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <oleacc.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <uiautomation.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -45,7 +47,113 @@ constexpr UINT_PTR validation_timer_id = 1;
 constexpr UINT_PTR button_subclass_id = 101;
 constexpr UINT_PTR drop_subclass_id = 102;
 constexpr UINT_PTR spin_subclass_id = 103;
+constexpr UINT_PTR nav_list_subclass_id = 104;
 constexpr LONG_PTR static_role_secondary = 1;
+constexpr MSAAPROPID acc_name_prop = {0x608d3df8, 0x8128, 0x4aa7, {0xa4, 0x28, 0xf5, 0x5e, 0x49, 0x26, 0x72, 0x91}};
+
+class InfoBarProvider final : public IRawElementProviderSimple {
+public:
+    explicit InfoBarProvider(HWND hwnd) noexcept : hwnd_(hwnd) {}
+
+    IFACEMETHODIMP QueryInterface(REFIID riid, void** out) override {
+        if (!out) return E_POINTER;
+        if (riid == IID_IUnknown || riid == __uuidof(IRawElementProviderSimple)) {
+            *out = static_cast<IRawElementProviderSimple*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *out = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    IFACEMETHODIMP_(ULONG) AddRef() override { return refs_.fetch_add(1, std::memory_order_relaxed) + 1; }
+
+    IFACEMETHODIMP_(ULONG) Release() override {
+        const ULONG next = refs_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (next == 0) delete this;
+        return next;
+    }
+
+    IFACEMETHODIMP get_ProviderOptions(ProviderOptions* options) override {
+        if (!options) return E_POINTER;
+        *options = static_cast<ProviderOptions>(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading);
+        return S_OK;
+    }
+
+    IFACEMETHODIMP GetPatternProvider(PATTERNID, IUnknown** pattern) override {
+        if (!pattern) return E_POINTER;
+        *pattern = nullptr;
+        return S_OK;
+    }
+
+    IFACEMETHODIMP GetPropertyValue(PROPERTYID property_id, VARIANT* value) override {
+        if (!value) return E_POINTER;
+        VariantInit(value);
+        if (disconnected_) return S_OK;
+        if (property_id == UIA_ControlTypePropertyId) {
+            value->vt = VT_I4;
+            value->lVal = UIA_StatusBarControlTypeId;
+        } else if (property_id == UIA_NamePropertyId) {
+            value->vt = VT_BSTR;
+            value->bstrVal = SysAllocString(text_.c_str());
+        } else if (property_id == UIA_AutomationIdPropertyId) {
+            value->vt = VT_BSTR;
+            value->bstrVal = SysAllocString(L"SettingsInfoBar");
+        } else if (property_id == UIA_LiveSettingPropertyId) {
+            value->vt = VT_I4;
+            value->lVal = live_setting_;
+        } else if (property_id == UIA_IsContentElementPropertyId || property_id == UIA_IsControlElementPropertyId) {
+            value->vt = VT_BOOL;
+            value->boolVal = VARIANT_TRUE;
+        }
+        return S_OK;
+    }
+
+    IFACEMETHODIMP get_HostRawElementProvider(IRawElementProviderSimple** host) override {
+        if (!host) return E_POINTER;
+        *host = nullptr;
+        if (disconnected_ || !hwnd_) return S_OK;
+        return UiaHostProviderFromHwnd(hwnd_, host);
+    }
+
+    void update_text(const std::wstring& next_text, InfoSeverity severity, bool announce) {
+        if (disconnected_) return;
+        const std::wstring old_text = text_;
+        text_ = next_text;
+        live_setting_ = (severity == InfoSeverity::Error) ? Assertive : Polite;
+        if (hwnd_) SetWindowTextW(hwnd_, text_.c_str());
+        if (old_text != next_text) {
+            if (hwnd_) NotifyWinEvent(EVENT_OBJECT_NAMECHANGE, hwnd_, OBJID_CLIENT, CHILDID_SELF);
+            if (UiaClientsAreListening()) {
+                VARIANT old_var{};
+                VARIANT new_var{};
+                old_var.vt = VT_BSTR;
+                old_var.bstrVal = SysAllocString(old_text.c_str());
+                new_var.vt = VT_BSTR;
+                new_var.bstrVal = SysAllocString(next_text.c_str());
+                UiaRaiseAutomationPropertyChangedEvent(this, UIA_NamePropertyId, old_var, new_var);
+                VariantClear(&old_var);
+                VariantClear(&new_var);
+            }
+        }
+        if (announce && !next_text.empty() && UiaClientsAreListening()) {
+            UiaRaiseAutomationEvent(this, UIA_LiveRegionChangedEventId);
+        }
+    }
+
+    void disconnect() noexcept {
+        disconnected_ = true;
+        hwnd_ = nullptr;
+    }
+
+private:
+    ~InfoBarProvider() = default;
+    std::atomic<ULONG> refs_{1};
+    HWND hwnd_ = nullptr;
+    std::wstring text_;
+    LiveSetting live_setting_ = Polite;
+    bool disconnected_ = false;
+};
 
 enum class ButtonKind { Primary, Secondary, Checkbox, Expander };
 
@@ -109,6 +217,7 @@ struct Editor {
 
     HWND window = nullptr;
     HWND nav = nullptr;
+    HWND nav_list = nullptr;
     HWND viewport = nullptr;
     HWND infobar = nullptr;
     HWND details_toggle = nullptr;
@@ -118,6 +227,8 @@ struct Editor {
     HWND btn_reload = nullptr;
     HWND btn_save = nullptr;
     HWND btn_close = nullptr;
+    ComPtr<InfoBarProvider> infobar_provider;
+    ComPtr<IAccPropServices> acc_props;
     std::array<HWND, static_cast<std::size_t>(SettingsCategory::Count)> pages{};
     std::array<std::vector<CardBox>, static_cast<std::size_t>(SettingsCategory::Count)> page_cards{};
     std::array<int, static_cast<std::size_t>(SettingsCategory::Count)> page_heights{};
@@ -655,6 +766,10 @@ void apply_fonts_and_themes(HWND parent, const Editor& editor) {
             font = ed.font_sub;
         }
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+        if (child == ed.nav_list) {
+            InvalidateRect(child, nullptr, TRUE);
+            return TRUE;
+        }
         if (is_combobox_class(child)) apply_control_theme(child, ed.theme, true);
         else if (is_edit_class(child) || is_listbox_class(child)) apply_control_theme(child, ed.theme, false);
         InvalidateRect(child, nullptr, TRUE);
@@ -743,7 +858,7 @@ void fill_list(HWND control, const std::vector<std::wstring>& names, int selecte
 void update_layout(Editor& editor);
 void update_enabled(Editor& editor);
 
-void set_banner(Editor& editor, InfoBanner banner) {
+void set_banner(Editor& editor, InfoBanner banner, bool announce = false) {
     editor.banner = std::move(banner);
     if (editor.report_edit) {
         SetWindowTextW(editor.report_edit, editor.banner.details.c_str());
@@ -759,8 +874,17 @@ void set_banner(Editor& editor, InfoBanner banner) {
         SetWindowTextW(editor.details_toggle, editor.details_expanded ? L"詳細を隠す" : L"詳細を表示");
         update_expander_state(editor.details_toggle, editor.details_expanded);
     }
+    if (editor.infobar_provider) {
+        editor.infobar_provider->update_text(editor.banner.summary, editor.banner.severity, announce);
+    } else if (editor.infobar) {
+        SetWindowTextW(editor.infobar, editor.banner.summary.c_str());
+    }
     if (editor.infobar) InvalidateRect(editor.infobar, nullptr, FALSE);
     update_layout(editor);
+}
+
+bool has_pending_changes(const Editor& editor) {
+    return has_unsaved_editor_input(editor.dirty, get_item_text(editor.page(SettingsCategory::Input), IDC_OFF_KEY_NAME));
 }
 
 void refresh_preview(Editor& editor) {
@@ -768,7 +892,7 @@ void refresh_preview(Editor& editor) {
 }
 
 void update_enabled(Editor& editor) {
-    SetWindowTextW(editor.window, editor.dirty ? L"nskkzime 設定（未保存）" : L"nskkzime 設定");
+    SetWindowTextW(editor.window, has_pending_changes(editor) ? L"nskkzime 設定（未保存）" : L"nskkzime 設定");
     const bool ready = editor.valid && !editor.work;
     for (std::size_t i = 0; i < editor.pages.size(); ++i) {
         if (!editor.pages[i]) continue;
@@ -947,7 +1071,7 @@ void reload(Editor& editor) {
         const std::wstring details =
             L"設定を読み込めません。元ファイルは変更しません。ファイルを修正して「再読込」を押してください。\r\n" +
             wide_message(error.what());
-        set_banner(editor, make_info_banner(InfoSeverity::Error, L"設定を読み込めません（詳細を確認してください）", details, true));
+        set_banner(editor, make_info_banner(InfoSeverity::Error, L"設定を読み込めません（詳細を確認してください）", details, true), true);
     }
     editor.loading = false;
     update_enabled(editor);
@@ -1058,21 +1182,14 @@ void finish_validation(Editor& editor) {
         try {
             save_settings_document(editor.document, work->draft);
             editor.dirty = false;
-            const std::wstring details =
-                L"保存しました。IME を使うアプリを終了して起動し直すと反映されます。\r\n\r\n" + work->check.report;
-            set_banner(editor, make_info_banner(InfoSeverity::Success,
-                L"設定を保存しました。反映には IME を使うアプリを再起動してください。", details, false));
+            set_banner(editor, make_check_result_banner(true, true, work->check.has_warnings, work->check.report), true);
         } catch (const std::exception& error) {
             const std::wstring details = L"保存できませんでした。編集内容は残っています。\r\n" +
                 wide_message(error.what()) + L"\r\n\r\n" + work->check.report;
-            set_banner(editor, make_info_banner(InfoSeverity::Error, L"設定を保存できませんでした。", details, true));
+            set_banner(editor, make_info_banner(InfoSeverity::Error, L"設定を保存できませんでした。", details, true), true);
         }
-    } else if (work->check.valid) {
-        set_banner(editor, make_info_banner(InfoSeverity::Success,
-            L"検査が完了しました（問題ありません）。", work->check.report, false));
     } else {
-        set_banner(editor, make_info_banner(InfoSeverity::Error,
-            L"設定に問題が見つかりました（詳細を確認してください）。", work->check.report, true));
+        set_banner(editor, make_check_result_banner(false, work->check.valid, work->check.has_warnings, work->check.report), true);
     }
     update_enabled(editor);
 }
@@ -1130,7 +1247,7 @@ void add_dictionaries(Editor& editor, const std::vector<std::filesystem::path>& 
     if (merged.added > 0) {
         editor.dirty = true;
         set_banner(editor, make_info_banner(InfoSeverity::Warning,
-            std::to_wstring(merged.added) + L" 件の辞書を追加しました。「保存」を押して反映してください。"));
+            std::to_wstring(merged.added) + L" 件の辞書を追加しました。「保存」を押して反映してください。"), true);
         update_enabled(editor);
     }
 }
@@ -1201,7 +1318,7 @@ void open_dictionary_gui(Editor& editor) {
     if (error != ERROR_SUCCESS) {
         set_banner(editor, make_info_banner(InfoSeverity::Error,
             L"学習辞書の管理画面を起動できませんでした（Windows エラー " + std::to_wstring(error) + L"）。",
-            L"nskkzime_dictionary_gui.exe が同じフォルダーにあるか確認してください。", true));
+            L"nskkzime_dictionary_gui.exe が同じフォルダーにあるか確認してください。", true), true);
     }
 }
 
@@ -1210,13 +1327,13 @@ void open_config_folder(Editor& editor) {
     std::error_code ec;
     if (folder.empty() || !std::filesystem::is_directory(folder, ec)) {
         set_banner(editor, make_info_banner(InfoSeverity::Warning,
-            L"設定フォルダーがまだ作成されていません。設定を保存すると作成されます。"));
+            L"設定フォルダーがまだ作成されていません。設定を保存すると作成されます。"), true);
         return;
     }
     const auto launched = reinterpret_cast<INT_PTR>(
         ShellExecuteW(editor.window, L"open", folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
     if (launched <= 32) {
-        set_banner(editor, make_info_banner(InfoSeverity::Error, L"設定フォルダーを開けませんでした。"));
+        set_banner(editor, make_info_banner(InfoSeverity::Error, L"設定フォルダーを開けませんでした。"), true);
     }
 }
 
@@ -1251,10 +1368,16 @@ void select_category(Editor& editor, SettingsCategory category) {
     if (editor.active_category == category) return;
     editor.active_category = category;
     editor.wheel_remainder = 0;
+    if (editor.nav_list) {
+        const auto target = static_cast<LRESULT>(category);
+        if (SendMessageW(editor.nav_list, LB_GETCURSEL, 0, 0) != target) {
+            SendMessageW(editor.nav_list, LB_SETCURSEL, static_cast<WPARAM>(target), 0);
+        }
+    }
     for (std::size_t i = 0; i < editor.pages.size(); ++i) {
         ShowWindow(editor.pages[i], i == static_cast<std::size_t>(category) ? SW_SHOW : SW_HIDE);
     }
-    InvalidateRect(editor.nav, nullptr, FALSE);
+    if (editor.nav_list) InvalidateRect(editor.nav_list, nullptr, FALSE);
     update_layout(editor);
 }
 
@@ -1864,6 +1987,12 @@ void update_layout(Editor& editor) {
     const int body_h = (std::max)(s(120), h - action_h - infobar_h - report_h);
 
     move(editor.nav, 0, 0, nav_w, body_h);
+    if (editor.nav_list) {
+        const int nav_top = s(68);
+        const int row_h = s(42);
+        SendMessageW(editor.nav_list, LB_SETITEMHEIGHT, 0, row_h);
+        move(editor.nav_list, 0, nav_top, (std::max)(1, nav_w - 1), (std::max)(row_h, body_h - nav_top));
+    }
     move(editor.viewport, nav_w, 0, w - nav_w, body_h);
 
     const int vp_content_w = (std::max)(s(360), w - nav_w - GetSystemMetricsForDpi(SM_CXVSCROLL, editor.dpi));
@@ -1902,16 +2031,67 @@ void update_layout(Editor& editor) {
 // Custom window procedures: Nav, Viewport, Page, Preview, InfoBar, Main
 // ============================================================================
 
-int nav_item_at(const Editor& editor, POINT pt) noexcept {
-    const int top = editor.scale(68);
-    const int item_h = editor.scale(38);
-    const int gap = editor.scale(4);
-    const int stride = item_h + gap;
-    if (pt.y < top) return -1;
-    const int index = (pt.y - top) / stride;
-    const int offset = (pt.y - top) % stride;
-    if (index < 0 || index >= static_cast<int>(category_titles.size()) || offset >= item_h) return -1;
-    return index;
+int nav_list_item_at(HWND hwnd, POINT pt) noexcept {
+    const LRESULT hit = SendMessageW(hwnd, LB_ITEMFROMPOINT, 0, MAKELPARAM(pt.x, pt.y));
+    if (HIWORD(hit) != 0) return -1;
+    const int index = LOWORD(hit);
+    return (index >= 0 && index < static_cast<int>(category_titles.size())) ? index : -1;
+}
+
+LRESULT CALLBACK nav_list_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+    UINT_PTR subclass_id, DWORD_PTR ref_data) {
+    auto* editor = reinterpret_cast<Editor*>(ref_data);
+    if (msg == WM_NCDESTROY) {
+        RemoveWindowSubclass(hwnd, nav_list_proc, subclass_id);
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+    if (!editor) return DefSubclassProc(hwnd, msg, wparam, lparam);
+
+    if (msg == WM_ERASEBKGND) {
+        RECT rc{};
+        if (GetClientRect(hwnd, &rc)) FillRect(reinterpret_cast<HDC>(wparam), &rc, editor->br_page);
+        return 1;
+    }
+    if (msg == WM_MOUSEMOVE) {
+        if (!editor->nav_tracking) {
+            TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, hwnd, 0};
+            editor->nav_tracking = TrackMouseEvent(&t) != FALSE;
+        }
+        const int hit = nav_list_item_at(hwnd, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        if (hit != editor->nav_hover) {
+            const int prev = editor->nav_hover;
+            editor->nav_hover = hit;
+            RECT r{};
+            if (prev >= 0 && SendMessageW(hwnd, LB_GETITEMRECT, static_cast<WPARAM>(prev), reinterpret_cast<LPARAM>(&r)) != LB_ERR) {
+                InvalidateRect(hwnd, &r, FALSE);
+            }
+            if (hit >= 0 && SendMessageW(hwnd, LB_GETITEMRECT, static_cast<WPARAM>(hit), reinterpret_cast<LPARAM>(&r)) != LB_ERR) {
+                InvalidateRect(hwnd, &r, FALSE);
+            }
+        }
+    } else if (msg == WM_MOUSELEAVE) {
+        editor->nav_tracking = false;
+        if (editor->nav_hover != -1) {
+            RECT r{};
+            const int prev = editor->nav_hover;
+            editor->nav_hover = -1;
+            if (SendMessageW(hwnd, LB_GETITEMRECT, static_cast<WPARAM>(prev), reinterpret_cast<LPARAM>(&r)) != LB_ERR) {
+                InvalidateRect(hwnd, &r, FALSE);
+            }
+        }
+    } else if (msg == WM_SETCURSOR) {
+        POINT pt{};
+        const bool over = GetCursorPos(&pt) && ScreenToClient(hwnd, &pt) && nav_list_item_at(hwnd, pt) >= 0;
+        SetCursor(LoadCursorW(nullptr, over ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    } else if (msg == LB_SETCURSEL) {
+        const LRESULT res = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if (wparam < category_titles.size()) {
+            select_category(*editor, static_cast<SettingsCategory>(wparam));
+        }
+        return res;
+    }
+    return DefSubclassProc(hwnd, msg, wparam, lparam);
 }
 
 LRESULT CALLBACK nav_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
@@ -1923,50 +2103,67 @@ LRESULT CALLBACK nav_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     }
     if (!editor) return DefWindowProcW(hwnd, msg, wparam, lparam);
     if (msg == WM_ERASEBKGND) return 1;
-    if (msg == WM_GETDLGCODE) return DLGC_WANTARROWS;
-    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) { InvalidateRect(hwnd, nullptr, FALSE); return 0; }
-    if (msg == WM_MOUSEMOVE) {
-        if (!editor->nav_tracking) {
-            TRACKMOUSEEVENT t{sizeof(t), TME_LEAVE, hwnd, 0};
-            editor->nav_tracking = TrackMouseEvent(&t) != FALSE;
+    if (msg == WM_CTLCOLORLISTBOX) {
+        return reinterpret_cast<LRESULT>(editor->br_page);
+    }
+    if (msg == WM_MEASUREITEM) {
+        auto* mis = reinterpret_cast<MEASUREITEMSTRUCT*>(lparam);
+        if (mis && mis->CtlID == IDC_NAV_LIST) {
+            mis->itemHeight = static_cast<UINT>(editor->scale(42));
+            return TRUE;
         }
-        const int hit = nav_item_at(*editor, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
-        if (hit != editor->nav_hover) {
-            editor->nav_hover = hit;
-            InvalidateRect(hwnd, nullptr, FALSE);
+    }
+    if (msg == WM_DRAWITEM) {
+        const auto* dis = reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+        if (dis && dis->CtlID == IDC_NAV_LIST && dis->itemID < category_titles.size()) {
+            const RECT& rc = dis->rcItem;
+            const int w = rc.right - rc.left;
+            const int h = rc.bottom - rc.top;
+            if (w > 0 && h > 0) {
+                const auto& th = editor->theme;
+                const auto s = [&](int px) { return editor->scale(px); };
+                const bool active = (dis->itemState & ODS_SELECTED) != 0;
+                const bool focused = (dis->itemState & ODS_FOCUS) != 0 && !(dis->itemState & ODS_NOFOCUSRECT);
+                const bool hover = static_cast<int>(dis->itemID) == editor->nav_hover;
+                SurfaceCanvas canvas(dis->hDC, w, h);
+                if (canvas.valid()) {
+                    canvas.clear(editor->page_bg);
+                    const int gap_y = (std::max)(1, s(2));
+                    const RECT item_rc{s(10), gap_y, w - s(10), h - gap_y};
+                    if (active) {
+                        canvas.fill_rounded_rect(item_rc, static_cast<float>(s(5)), th.selection_bg);
+                        const int pill_h = s(18);
+                        const int pill_top = (h - pill_h) / 2;
+                        canvas.fill_rounded_rect({item_rc.left + s(2), pill_top, item_rc.left + s(5), pill_top + pill_h},
+                            static_cast<float>(s(2)), th.high_contrast ? th.selection_text : th.accent);
+                    } else if (hover) {
+                        canvas.fill_rounded_rect(item_rc, static_cast<float>(s(5)), th.hover_bg);
+                    }
+                    if (focused) {
+                        canvas.stroke_rounded_rect(item_rc, static_cast<float>(s(5)), 1.0f, th.accent);
+                    }
+                    const HDC dc = canvas.dc();
+                    SetBkMode(dc, TRANSPARENT);
+                    const HGDIOBJ old_f = SelectObject(dc, active ? editor->font_bold : editor->font_body);
+                    SetTextColor(dc, active ? th.selection_text : th.text);
+                    RECT text_rc{item_rc.left + s(16), item_rc.top, item_rc.right - s(10), item_rc.bottom};
+                    DrawTextW(dc, category_titles[dis->itemID], -1, &text_rc,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                    SelectObject(dc, old_f);
+                    canvas.present(rc.left, rc.top);
+                }
+            }
+            return TRUE;
         }
-        return 0;
     }
-    if (msg == WM_MOUSELEAVE) {
-        editor->nav_tracking = false;
-        if (editor->nav_hover != -1) {
-            editor->nav_hover = -1;
-            InvalidateRect(hwnd, nullptr, FALSE);
+    if (msg == WM_COMMAND) {
+        if (LOWORD(wparam) == IDC_NAV_LIST && HIWORD(wparam) == LBN_SELCHANGE) {
+            const auto sel = SendMessageW(editor->nav_list, LB_GETCURSEL, 0, 0);
+            if (sel >= 0 && sel < static_cast<LRESULT>(category_titles.size())) {
+                select_category(*editor, static_cast<SettingsCategory>(sel));
+            }
+            return 0;
         }
-        return 0;
-    }
-    if (msg == WM_SETCURSOR) {
-        POINT pt{};
-        const bool over = GetCursorPos(&pt) && ScreenToClient(hwnd, &pt) && nav_item_at(*editor, pt) >= 0;
-        SetCursor(LoadCursorW(nullptr, over ? IDC_HAND : IDC_ARROW));
-        return TRUE;
-    }
-    if (msg == WM_LBUTTONDOWN) {
-        SetFocus(hwnd);
-        const int hit = nav_item_at(*editor, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
-        if (hit >= 0) select_category(*editor, static_cast<SettingsCategory>(hit));
-        return 0;
-    }
-    if (msg == WM_KEYDOWN) {
-        int next = static_cast<int>(editor->active_category);
-        const int count = static_cast<int>(category_titles.size());
-        if (wparam == VK_UP) next = (next + count - 1) % count;
-        else if (wparam == VK_DOWN) next = (next + 1) % count;
-        else if (wparam == VK_HOME) next = 0;
-        else if (wparam == VK_END) next = count - 1;
-        else return DefWindowProcW(hwnd, msg, wparam, lparam);
-        select_category(*editor, static_cast<SettingsCategory>(next));
-        return 0;
     }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps{};
@@ -1999,36 +2196,6 @@ LRESULT CALLBACK nav_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     SetTextColor(dc, th.text_muted);
                     RECT r{s(52), s(33), rc.right - s(10), s(50)};
                     DrawTextW(dc, L"設定", -1, &r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                    SelectObject(dc, old_f);
-                }
-
-                // Navigation items
-                const int start_y = s(68);
-                const int item_h = s(38);
-                const int gap = s(4);
-                const bool focused = GetFocus() == hwnd;
-                for (std::size_t i = 0; i < category_titles.size(); ++i) {
-                    const int top = start_y + static_cast<int>(i) * (item_h + gap);
-                    const bool active = i == static_cast<std::size_t>(editor->active_category);
-                    const bool hover = static_cast<int>(i) == editor->nav_hover;
-                    const RECT item_rc{s(10), top, rc.right - s(10), top + item_h};
-                    if (active) {
-                        canvas.fill_rounded_rect(item_rc, static_cast<float>(s(5)), th.selection_bg);
-                        const int pill_h = s(18);
-                        const int pill_top = top + (item_h - pill_h) / 2;
-                        canvas.fill_rounded_rect({item_rc.left + s(2), pill_top, item_rc.left + s(5), pill_top + pill_h},
-                            static_cast<float>(s(2)), th.high_contrast ? th.selection_text : th.accent);
-                        if (focused) {
-                            canvas.stroke_rounded_rect(item_rc, static_cast<float>(s(5)), 1.0f, th.accent);
-                        }
-                    } else if (hover) {
-                        canvas.fill_rounded_rect(item_rc, static_cast<float>(s(5)), th.hover_bg);
-                    }
-                    const HGDIOBJ old_f = SelectObject(dc, active ? editor->font_bold : editor->font_body);
-                    SetTextColor(dc, active ? th.selection_text : th.text);
-                    RECT text_rc{item_rc.left + s(16), item_rc.top, item_rc.right - s(10), item_rc.bottom};
-                    DrawTextW(dc, category_titles[i], -1, &text_rc,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
                     SelectObject(dc, old_f);
                 }
                 canvas.present();
@@ -2361,6 +2528,18 @@ LRESULT CALLBACK infobar_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     if (!editor) return DefWindowProcW(hwnd, msg, wparam, lparam);
     if (msg == WM_ERASEBKGND) return 1;
     if (msg == WM_COMMAND) return SendMessageW(editor->window, msg, wparam, lparam);
+    if (msg == WM_GETOBJECT && static_cast<long>(lparam) == UiaRootObjectId && editor->infobar_provider) {
+        return UiaReturnRawElementProvider(hwnd, wparam, lparam, editor->infobar_provider.Get());
+    }
+    if (msg == WM_DESTROY) {
+        if (editor->infobar_provider) {
+            editor->infobar_provider->disconnect();
+            UiaDisconnectProvider(editor->infobar_provider.Get());
+            editor->infobar_provider.Reset();
+        }
+        UiaReturnRawElementProvider(hwnd, 0, 0, nullptr);
+        return 0;
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps{};
         const HDC target = BeginPaint(hwnd, &ps);
@@ -2408,7 +2587,7 @@ LRESULT CALLBACK infobar_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 }
 
 bool confirm_close(Editor& editor) {
-    if (!editor.dirty && !editor.work) return true;
+    if (!has_pending_changes(editor) && !editor.work) return true;
     editor.confirming_close = true;
     const auto answer = MessageBoxW(editor.window, L"保存していない変更と検査を破棄して閉じますか？",
         L"nskkzime 設定", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
@@ -2482,14 +2661,27 @@ LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(editor->large_icon));
             apply_window_theme(hwnd, editor->theme);
 
-            editor->nav = CreateWindowExW(0, nav_window_class, nullptr, WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+            editor->nav = CreateWindowExW(WS_EX_CONTROLPARENT, nav_window_class, nullptr,
+                WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                 0, 0, 100, 100, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NAV)), editor->instance, editor);
+            editor->nav_list = CreateWindowExW(0, L"LISTBOX", nullptr,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+                0, 0, 100, 100, editor->nav, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_NAV_LIST)), editor->instance, nullptr);
+            for (const wchar_t* title : category_titles) {
+                SendMessageW(editor->nav_list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title));
+            }
+            SendMessageW(editor->nav_list, LB_SETCURSEL, 0, 0);
+            SetWindowSubclass(editor->nav_list, nav_list_proc, nav_list_subclass_id, reinterpret_cast<DWORD_PTR>(editor));
+            if (SUCCEEDED(CoCreateInstance(__uuidof(CAccPropServices), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&editor->acc_props)))) {
+                editor->acc_props->SetHwndPropStr(editor->nav_list, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, acc_name_prop, L"設定カテゴリ");
+            }
             editor->viewport = CreateWindowExW(WS_EX_CONTROLPARENT, viewport_window_class, nullptr,
                 WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_VSCROLL,
                 0, 0, 100, 100, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_VIEWPORT)), editor->instance, editor);
             editor->infobar = CreateWindowExW(WS_EX_CONTROLPARENT, infobar_window_class, nullptr,
                 WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                 0, 0, 100, 100, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDC_INFOBAR)), editor->instance, editor);
+            editor->infobar_provider.Attach(new InfoBarProvider(editor->infobar));
             editor->details_toggle = make_button(editor->infobar, L"詳細を表示", IDC_DETAILS_TOGGLE, *editor, ButtonKind::Expander);
             ShowWindow(editor->details_toggle, SW_HIDE);
 
@@ -2576,6 +2768,11 @@ LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         }
         if (msg == WM_DESTROY) {
             KillTimer(hwnd, validation_timer_id);
+            if (editor->acc_props && editor->nav_list) {
+                const MSAAPROPID prop = acc_name_prop;
+                editor->acc_props->ClearHwndProps(editor->nav_list, static_cast<DWORD>(OBJID_CLIENT), CHILDID_SELF, &prop, 1);
+            }
+            editor->acc_props.Reset();
             PostQuitMessage(0);
             return 0;
         }
@@ -2611,7 +2808,7 @@ LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
             }
             if (id == IDC_RELOAD && code == BN_CLICKED) {
                 if (editor->work) return 0;
-                bool proceed = !editor->dirty;
+                bool proceed = !has_pending_changes(*editor);
                 if (!proceed) {
                     editor->confirming_close = true;
                     proceed = MessageBoxW(hwnd, L"編集中の変更を破棄して読み込み直しますか？", L"nskkzime 設定",
@@ -2659,13 +2856,13 @@ LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
         if (msg == WM_CREATE) return -1;
         if (editor) {
             set_banner(*editor, make_info_banner(InfoSeverity::Error, L"操作を完了できませんでした。",
-                wide_message(error.what()), true));
+                wide_message(error.what()), true), true);
             update_enabled(*editor);
         }
     } catch (...) {
         if (msg == WM_CREATE) return -1;
         if (editor) {
-            set_banner(*editor, make_info_banner(InfoSeverity::Error, L"操作を完了できませんでした。"));
+            set_banner(*editor, make_info_banner(InfoSeverity::Error, L"操作を完了できませんでした。"), true);
         }
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
