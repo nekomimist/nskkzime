@@ -301,6 +301,7 @@ $systemLibraries = @('kernel32.dll', 'user32.dll', 'gdi32.dll', 'advapi32.dll', 
     'shell32.dll', 'bcrypt.dll', 'comctl32.dll', 'uuid.dll', 'imm32.dll', 'msctf.dll', 'shlwapi.dll', 'userenv.dll',
     'uiautomationcore.dll')
 $runtimeLibraries = @('msvcp140.dll', 'msvcp140_atomic_wait.dll', 'msvcp140_codecvt_ids.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
+$settingsWinRtLibraries = @('api-ms-win-core-winrt-l1-1-0.dll', 'api-ms-win-core-winrt-error-l1-1-1.dll')
 $sources = [ordered]@{}
 foreach ($name in $binaries) { $sources['bin/' + $name] = Join-Path $source $name }
 $sources['bin/x86/nskkzime_tsf.dll'] = Join-Path $source 'x86/nskkzime_tsf.dll'
@@ -345,6 +346,7 @@ foreach ($name in @(Get-PackageNames $true $format)) {
         $imports = @($dump | ForEach-Object { if ($_ -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() } } | Sort-Object -Unique)
         if (-not $imports.Count) { throw "依存DLLが検出されません: $name" }
         foreach ($library in $imports) {
+            if ($name -eq 'bin/nskkzime_settings.exe' -and $library -in $settingsWinRtLibraries) { continue }
             if ($library -notin $systemLibraries -and $library -notin $runtimeLibraries -and
                 $library -notmatch '^api-ms-win-crt-[a-z0-9-]+\.dll$') {
                 throw "未確認の依存DLL（Debugランタイムを含む）: $name -> $library"

@@ -98,14 +98,18 @@ struct DictionaryMergeResult {
     int selected = -1;
 };
 
+inline auto find_dictionary_path(const std::vector<std::filesystem::path>& paths, const std::filesystem::path& path) {
+    return std::find_if(paths.begin(), paths.end(), [&](const auto& existing) {
+        return CompareStringOrdinal(existing.c_str(), -1, path.c_str(), -1, TRUE) == CSTR_EQUAL;
+    });
+}
+
 inline DictionaryMergeResult merge_dictionary_paths(const std::vector<std::filesystem::path>& existing,
     const std::vector<std::filesystem::path>& incoming, std::size_t max_count = 32) {
     DictionaryMergeResult result{existing, 0, existing.empty() ? -1 : static_cast<int>(existing.size()) - 1};
     for (const auto& path : incoming) {
         if (path.empty()) continue;
-        const auto it = std::find_if(result.paths.begin(), result.paths.end(), [&](const auto& existing_path) {
-            return CompareStringOrdinal(existing_path.native().c_str(), -1, path.native().c_str(), -1, TRUE) == CSTR_EQUAL;
-        });
+        const auto it = find_dictionary_path(result.paths, path);
         if (it == result.paths.end()) {
             result.paths.push_back(path);
             ++result.added;

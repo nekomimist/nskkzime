@@ -4,8 +4,7 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $revision = '66afb885a8ddcc0511798aec9fb5a01017941018'
 $archiveHash = 'df8e483c6bb30e358389f6be382a63f14bd8648d327b4994fc2f0b1df63ff97b'
-$modelRevision = 'c67e03e07d215c869f591b274c1631170d3e11fe'
-$modelHash = '29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673'
+$model = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'cmake/zenz-model.json') | ConvertFrom-Json
 $dependencies = Join-Path $repoRoot 'out/deps'
 $archive = Join-Path $dependencies 'llama-66afb88.zip'
 $source = Join-Path $dependencies "llama.cpp-$revision"
@@ -48,7 +47,7 @@ if ($UpstreamExperimental) {
 Write-Host "llama.cpp archive verified: $revision"
 if (-not $SkipModel) {
     $modelDirectory = Join-Path $repoRoot 'out/models/zenz-v3.2-small'
-    $modelFile = Join-Path $modelDirectory 'ggml-model-Q5_K_M.gguf'
+    $modelFile = Join-Path $modelDirectory $model.file
     if (-not (Test-Path -LiteralPath $modelFile)) {
         if (-not (Get-Command hf -ErrorAction SilentlyContinue)) { throw 'Install the Hugging Face hf CLI to download the model.' }
         $settings = @{
@@ -63,12 +62,12 @@ if (-not $SkipModel) {
                 $previous[$name] = [Environment]::GetEnvironmentVariable($name,'Process')
                 [Environment]::SetEnvironmentVariable($name,$settings[$name],'Process')
             }
-            & hf download Miwa-Keita/zenz-v3.2-small-gguf ggml-model-Q5_K_M.gguf README.md --revision $modelRevision --local-dir $modelDirectory --quiet
+            & hf download $model.repository $model.file README.md --revision $model.revision --local-dir $modelDirectory --quiet
             if ($LASTEXITCODE -ne 0) { throw 'Model download failed.' }
         } finally {
             foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name,$previous[$name],'Process') }
         }
     }
-    Assert-Checksum $modelFile $modelHash
+    Assert-Checksum $modelFile $model.sha256
     Write-Host "zenz model verified: $modelFile"
 }

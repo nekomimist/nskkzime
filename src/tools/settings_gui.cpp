@@ -1,6 +1,7 @@
 #include "app_icon.h"
 #include "learning_ipc.h"
 #include "mode_label.h"
+#include "settings_download_dialog.h"
 #include "settings_editor.h"
 #include "settings_gui_ids.h"
 #include "settings_gui_model.h"
@@ -924,6 +925,9 @@ void update_enabled(Editor& editor) {
     set_enabled(p_dict, IDC_DOWN,
         dict_sel != LB_ERR && static_cast<std::size_t>(dict_sel + 1) < editor.dictionaries.size());
     set_enabled(p_dict, IDC_ADD, editor.dictionaries.size() < 32);
+    set_enabled(p_dict, IDC_DOWNLOAD_DICTIONARY, editor.dictionaries.size() < 32 ||
+        find_dictionary_path(editor.dictionaries, downloaded_asset_path(DownloadAsset::Dictionary,
+            editor.file.parent_path())) != editor.dictionaries.end());
 
     const bool azik = SendDlgItemMessageW(p_input, IDC_INPUT_METHOD, CB_GETCURSEL, 0, 0) == 1;
     set_enabled(p_input, IDC_AZIK_KEYBOARD, azik);
@@ -1260,6 +1264,26 @@ void add_off_keys(Editor& editor, const std::vector<std::wstring>& names) {
     if (merged.changed) mark_dirty(editor);
 }
 
+void download_to_editor(Editor& editor, DownloadAsset asset) {
+    const auto path = show_asset_download(editor.window, asset, editor.file.parent_path());
+    if (!path) {
+        set_banner(editor, make_info_banner(InfoSeverity::Info, L"ダウンロードをキャンセルしました。"), true);
+        return;
+    }
+    if (asset == DownloadAsset::Dictionary) {
+        add_dictionaries(editor, {*path});
+    } else {
+        const HWND page = editor.page(SettingsCategory::Inference);
+        if (get_item_text(page, IDC_MODEL) != path->native()) {
+            set_item_text(page, IDC_MODEL, path->native());
+            mark_dirty(editor);
+        }
+    }
+    set_banner(editor, make_info_banner(InfoSeverity::Success,
+        editor.dirty ? L"取得しました。「保存」を押して設定を反映してください。" : L"取得しました。このファイルは設定済みです。",
+        path->native()), true);
+}
+
 void browse(Editor& editor, int id) {
     const COMDLG_FILTERSPEC all[] = {{L"すべてのファイル", L"*.*"}};
     const COMDLG_FILTERSPEC model[] = {{L"GGUFモデル", L"*.gguf"}, {L"すべてのファイル", L"*.*"}};
@@ -1451,6 +1475,7 @@ void create_pages(Editor& editor) {
         make_button(p, L"外す(&D)", IDC_REMOVE, editor);
         make_button(p, L"上へ(&U)", IDC_UP, editor);
         make_button(p, L"下へ(&N)", IDC_DOWN, editor);
+        make_button(p, L"標準辞書をダウンロード", IDC_DOWNLOAD_DICTIONARY, editor);
 
         make_checkbox(p, L"確定した候補・登録した語を学習する(&L)", IDC_LEARNING, editor);
         handles.lbl_learn_desc = make_static(p,
@@ -1505,6 +1530,7 @@ void create_pages(Editor& editor) {
         make_edit(p, IDC_MODEL);
         set_cue(p, IDC_MODEL, L"ggml-model-Q5_K_M.gguf 等を選択…");
         make_button(p, L"参照…", IDC_MODEL_BROWSE, editor);
+        make_button(p, L"推奨モデルをダウンロード（約74 MB）", IDC_DOWNLOAD_MODEL, editor);
         handles.lbl_server_note = make_static(p,
             L"推論サーバーは、この IME と同じ版に同梱されたものを使います。", static_role_secondary);
 
@@ -1727,7 +1753,9 @@ int layout_page(Editor& editor, SettingsCategory cat, int width) {
         move_item(p, IDC_REMOVE, bx, y + btn_h + s(8), side_btn_w, btn_h);
         move_item(p, IDC_UP, bx, y + (btn_h + s(8)) * 2, side_btn_w, btn_h);
         move_item(p, IDC_DOWN, bx, y + (btn_h + s(8)) * 3, side_btn_w, btn_h);
-        y += list_h;
+        y += list_h + s(8);
+        move_item(p, IDC_DOWNLOAD_DICTIONARY, inner_x, y, (std::min)(inner_w, s(204)), btn_h);
+        y += btn_h;
         end_card();
 
         begin_card(L"ユーザー辞書と学習");
@@ -1799,6 +1827,8 @@ int layout_page(Editor& editor, SettingsCategory cat, int width) {
         const int browse_w = s(92);
         move_item(p, IDC_MODEL, inner_x, y, inner_w - browse_w - s(8), ctrl_h);
         move_item(p, IDC_MODEL_BROWSE, inner_x + inner_w - browse_w, y - s(1), browse_w, btn_h);
+        y += btn_h + s(8);
+        move_item(p, IDC_DOWNLOAD_MODEL, inner_x, y, (std::min)(inner_w, s(276)), btn_h);
         y += btn_h + s(4);
         const int h_srv_note = sub_h(handles.lbl_server_note, inner_w, s(18));
         move(handles.lbl_server_note, inner_x, y, inner_w, h_srv_note);
@@ -2835,6 +2865,8 @@ LRESULT CALLBACK main_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
                     (id == IDC_ADD || id == IDC_ROMAJI_BROWSE || id == IDC_MODEL_BROWSE ||
                      id == IDC_LOG_BROWSE || id == IDC_TSF_LOG_BROWSE || id == IDC_OFF_KEY_BROWSE)) {
                     browse(*editor, id);
+                } else if ((id == IDC_DOWNLOAD_DICTIONARY || id == IDC_DOWNLOAD_MODEL) && code == BN_CLICKED) {
+                    download_to_editor(*editor, id == IDC_DOWNLOAD_DICTIONARY ? DownloadAsset::Dictionary : DownloadAsset::Model);
                 } else if (id == IDC_OFF_KEY_ADD && code == BN_CLICKED) {
                     add_off_keys(*editor, {get_item_text(editor->page(SettingsCategory::Input), IDC_OFF_KEY_NAME)});
                 } else if (id == IDC_OFF_KEY_REMOVE && code == BN_CLICKED) {

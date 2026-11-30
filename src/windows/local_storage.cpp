@@ -1,5 +1,6 @@
 #include "local_storage.h"
 #include <windows.h>
+#include <bcrypt.h>
 #include <objbase.h>
 #include <algorithm>
 #include <cstring>
@@ -7,6 +8,16 @@
 #include <vector>
 
 namespace nskkzime::windows {
+std::string sha256_hex(std::string_view bytes) {
+    unsigned char digest[32]{};
+    if (bytes.size() > MAXDWORD || BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+        reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())), static_cast<ULONG>(bytes.size()), digest, sizeof(digest)) < 0)
+        throw std::runtime_error("SHA-256 failed");
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    for (auto byte : digest) { result += hex[byte >> 4]; result += hex[byte & 15]; }
+    return result;
+}
 void validate_storage_path(const std::filesystem::path& path) {
     const auto& value = path.native();
     if (!path.is_absolute() || std::any_of(value.begin(), value.end(), [](wchar_t ch) { return ch < 0x20 || ch == 0x7f; }) ||

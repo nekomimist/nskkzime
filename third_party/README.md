@@ -1,5 +1,12 @@
 # Vendored dependencies
 
+## tinf
+
+The settings tool uses tinf to decompress the SKK dictionary and check its gzip CRC.
+The gzip decoder, inflate decoder, CRC32 and header are unmodified.
+See [tinf v1.2.1](https://github.com/jibsen/tinf/tree/9929246b87f0946b124cfa2a89894b8943b0b072)
+and the [zlib license](tinf/LICENSE).
+
 ## nlohmann/json
 
 - Version: 3.12.0

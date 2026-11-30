@@ -5,7 +5,7 @@
 #include "byte_codec.h"
 #include "romaji_settings.h"
 #include "nskkzime/compiled_dictionary.h"
-#include <bcrypt.h>
+#include "local_storage.h"
 
 namespace nskkzime::windows {
 namespace {
@@ -34,14 +34,7 @@ BrokerBootstrap decode_broker_bootstrap(std::string bytes) {
 std::string dictionary_configuration_id(const SettingsConfiguration& config) {
     auto bytes = serialize_settings(config.settings) + utf8_message(config.file.native());
     bytes += config.demo ? "\ndemo" : "\nconfigured";
-    unsigned char digest[32]{};
-    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, reinterpret_cast<PUCHAR>(bytes.data()),
-        static_cast<ULONG>(bytes.size()), digest, sizeof(digest)) < 0)
-        throw std::runtime_error("cannot identify settings");
-    std::string result;
-    constexpr char hex[] = "0123456789abcdef";
-    for (auto byte : digest) { result += hex[byte >> 4]; result += hex[byte & 15]; }
-    return result;
+    return sha256_hex(bytes);
 }
 BrokerSnapshot build_broker_snapshot(const SettingsConfiguration& config, std::string_view generation,
     const std::optional<std::filesystem::path>& cache_root) {
