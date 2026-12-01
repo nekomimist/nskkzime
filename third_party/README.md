@@ -53,8 +53,8 @@ The opt-in `upstream-v0.6.0` experiment uses ggml-org/llama.cpp commit
 `patches/llama-v0.6.0-zenz.patch` ports the Japanese tokenizer changes from the
 azooKey commit above; its parent `aedb2a5e9ca3d4064148bbb919e0ddc0c1b70ab3`
 is an upstream commit. The unrelated Metal environment switch is omitted.
-The normal distribution path rejects this experiment. An explicit ARM64X entrypoint
-can create an isolated experimental package; see [ARM64.md](../docs/ARM64.md).
+The ARM64X packaging script builds a separate experimental ZIP.
+See the [ARM64 build and test instructions](../docs/DEVELOPMENT.md#arm64実験版).
 
 ## zenz model (not bundled)
 

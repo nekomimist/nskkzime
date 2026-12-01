@@ -36,7 +36,7 @@ Visual C++ランタイム（x64・x86）も導入する。IME登録は専用EXE�
 登録時のUACは同じ本人のアカウントで承認する。配布物は無署名で、EDRでの許可は保証しない。
 
 IME本体は `%ProgramFiles%\nskkzime` に配置し、Scoopのフォルダーにも
-取得したパッケージを保持する。初版は一人の管理ユーザーが管理し、Scoopのglobal installには対応しない。
+取得したパッケージを保持する。導入・更新・解除は同じ管理ユーザーが行う。Scoopのglobal installは対象外。
 
 更新時は使用中のアプリを閉じて `scoop update`、`scoop update nskkzime` を実行する。
 旧版の本体は復旧用に残す。
@@ -62,10 +62,9 @@ zenzを使う場合は「AI推論 (zenz)」で推奨モデルをダウンロー�
 
 ## 文書
 
-- [USAGE.md](docs/USAGE.md): 操作、設定、辞書、zenz、DDSKKとの違い
-- [ARCHITECTURE.md](docs/ARCHITECTURE.md): プロセス構成、辞書と学習、推論、AppContainer、保存場所
-- [DEVELOPMENT.md](docs/DEVELOPMENT.md): ビルド、テスト、導入スクリプト、評価
-- [TODO.md](docs/TODO.md): 残りの課題
+- [使い方と仕様](docs/USAGE.md) — キー操作、設定、辞書、zenz、DDSKKとの違い
+- [構成](docs/ARCHITECTURE.md) — 入力コア、辞書と学習、推論、AppContainer、保存場所
+- [開発](docs/DEVELOPMENT.md) — ビルド、テスト、配布、ARM64実験版、評価
 
 ## ライセンス
 

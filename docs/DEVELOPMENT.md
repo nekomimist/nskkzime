@@ -1,11 +1,9 @@
 # 開発
 
-ARM64対応の段階と検証方法は [ARM64.md](ARM64.md) を参照。
-
 ## ビルドとテスト
 
-PowerShell 7、Visual Studio 2022 Build Tools（C++、Windows SDK、C++ CMake tools）、
-モデル取得用のHugging Face `hf` CLIを使う。
+PowerShell 7とVisual Studio 2022 Build Toolsを使う。C++、Windows SDK、C++ CMake toolsをインストールする。
+実モデルを取得する場合は `hf` CLIも用意する。モデルを省いてビルドするには `prepare-zenz.ps1` に `-SkipModel` を付ける。
 
 ```powershell
 .\scripts\prepare-zenz.ps1                 # 固定版のllama.cppとモデルを out/ へ取得・検査
@@ -18,51 +16,28 @@ PowerShell 7、Visual Studio 2022 Build Tools（C++、Windows SDK、C++ CMake to
 
 テストが本人の設定や学習データを読まないよう、CTestはすべてのテストに `NSKKZIME_CONFIG` として
 存在しないファイルを渡す。各テストは自分のフォルダーに `settings.ini` を書いて `NSKKZIME_CONFIG` で指定する
-（`tests/isolated_settings.h`）。そのフォルダーにユーザー辞書と辞書キャッシュも置かれ、
-推論の接続先とbrokerの接続先も設定ファイルから決まるため、インストール済みのIMEとは混ざらない。
-偽の推論サーバーは `current_inference_config()->token` のパイプで待ち受ける。
+（`tests/isolated_settings.h`）。ユーザー辞書と辞書キャッシュはこのフォルダーに置かれる。
+brokerの接続先は設定ファイルのパスで決まる。推論サーバーを分けるにはサーバーかモデルのパスも変える。
 
 | 範囲 | 主なテスト |
 |---|---|
 | 入力コア | `core`, `romaji`, `azik`, `registration`, `forget`, `ddskk_contract`（DDSKKとの比較例） |
 | 辞書 | `dictionary`, `compiled_dictionary`, `dictionary_cache`, `runtime_dictionary` |
 | 学習 | `learning`, `user_dictionary`, `user_dictionary_cli`, `dictionary_manager`, `tsf_learning` |
-| 設定 | `settings`, `settings_editor`, `config_cli`, `runtime_configuration`, `tool_launcher` |
+| 設定 | `settings`, `settings_editor`, `settings_download`, `config_cli`, `runtime_configuration`, `tool_launcher` |
 | TSF | `tsf_smoke`, `tsf_candidate_click`, `input_mode`, `mode_indicator`, `context_text`, `candidate_ui`, `tsf_romaji`, `tsf_diagnostics`, `tsf_dictionary_startup` |
 | 推論 | `inference`, `inference_policy`, `tsf_inference`, `tsf_inference_policy`, `zenz_backend`, `tsf_zenz` |
 | AppContainer | `app_container`（一時的なAppContainerプロファイルで実際に子プロセスを起動）, `broker_snapshot` |
 | 配布 | `package`（梱包と両検証器の比較）, `native_setup`（登録は模擬。旧版・更新・復旧・解除）, `installation`（PowerShellの状態遷移）, `scoop` / `scoop_windows_powershell`（EXE起動は模擬） |
 
-配布用x64の導入処理は `src/setup/` の専用CLIにまとめる。ビルド・梱包には引き続きPowerShell 7を使う。
-ARM64実験版は従来のPowerShell入口を使う。
-`native_setup` は一時フォルダーと模擬の登録処理を使い、OSのIME登録を変更しない。
-実UACと登録、旧版からの実機更新、EDRでの実行確認は別途必要。
+`native_setup` は一時フォルダーと模擬の登録処理でx64版の導入を検証する。
+UACの承認、実際のIME登録、旧版からの更新、EDRでの実行は実機で確認する。
 
-Scoop用の定義は、検証したZIPから生成する。
-公開用CIもこの定義をartifactへ保存する。別リポジトリのbucketへの反映はリリース時に行う。
-
-```powershell
-.\scripts\write-scoop-manifest.ps1 -PackageArchive out/packages/nskkzime-v0.2.0-windows-x64.zip -Output out/packages/nskkzime.json
-```
-
-TSFのテストは自作のテスト用ホスト（`tests/tsf_test_host.h`）で動かす。実アプリのキー配送や描画の再現ではない。
-デスクトップ用TSFテストは通常プロセスとして実行する。AppContainer内では辞書がbroker経由になり、
-テスト専用設定のローカル辞書を待つ試験が初期化タイムアウトになる。
-`app_container_startup_delay` はbrokerの生成を先行入力の後に6秒遅らせる。
-入力方式が不明な間はキーをアプリへ渡し、取得後も本文と手動の入力モードを保持することを検証する。
-AppContainerの準備待ちは35秒で打ち切る。本体の接続期限30秒に、初期化・再試行の余裕を加えた値である。
-性能の保証値ではない。
-`app_container_startup_failures` は子の先行失敗、broker生成失敗、接続できず準備が終わらない場合を
-順に注入し、失敗理由・両方の子の終了状態・生成したプロセスの回収を検査する。
-失敗時は実行ファイル横の `container-test-*/` に `startup.jsonl`、子ごとの `startup-*.log` と
-brokerの `diagnostics/`（後半の試験では `saved-diagnostics/`）を残す。時刻はプロセス間で比較できる
-Windowsの起動後ミリ秒で、段階・PID・待機結果・終了コードを記録する。
-準備待ちの時間切れでは短い診断用接続を追加し、通信の失敗種別とWin32エラーも記録する。
-CIもこれらの診断をartifactに保存する。設定・辞書・モデル・入力ログは収集しない。
-`tsf_diagnostics` はログ有効・無効で本文・キーの消費・ホスト呼び出し数が変わらないこと、
-終了理由、再入・非同期通知、本文を保存しないこと、保存上限・キューの欠落を検証する。
-`tsf_smoke` は一時的なフォーカス先なし・GetTop失敗・空のtopからの復帰、次キーが先行する場合、
-継続するフォーカス離脱、別入力先への移動、古い非同期予約とGetTop中の再入による入力状態の保護も検証する。
+デスクトップ用のTSFテストは通常プロセスで実行する。実アプリでのキー配送や描画は「手元での確認」の検証アプリで試す。
+AppContainerの起動試験では、brokerの応答が遅れたときの先行入力と、起動に失敗した子プロセスの回収を確認する。
+失敗時は実行ファイル横の `container-test-*/startup.jsonl` で、段階・PID・終了コードを確認する。
+同じフォルダーの `startup-*.log` には各プロセスのログがある。
+brokerの記録は `diagnostics/` または `saved-diagnostics/` に残る。CIでもこれらのログをartifactに保存する。
 
 ## outの配置
 
@@ -102,38 +77,70 @@ CIもこれらの診断をartifactに保存する。設定・辞書・モデル�
 skk_trace.exe --dict 'C:\辞書\SKK-JISYO.L' 'Kanji<Space><Enter>'
 ```
 
-## 導入
+## x64版の梱包と導入
 
-`scripts/register-dev.ps1` は現在のReleaseを梱包して導入する（管理者のPowerShell 7で実行）。
-配布用ZIPを使う場合は次のとおり。
+管理者のPowerShell 7で `scripts/register-dev.ps1` を実行すると、手元のReleaseを梱包して導入できる。
+配布用のZIPとScoop用の定義を作る場合は、次のコマンドを実行する。
 
 ```powershell
-.\scripts\package.ps1 # out/packages/nskkzime-v<版番号>-windows-x64.zip と .zip.sha256 を作成
-.\scripts\package.ps1 -Verify out\packages\nskkzime-v0.2.0-windows-x64.zip
-# 展開したフォルダーで、管理者のPowerShell 7から
-.\tools\install.ps1 -Action Install
-.\tools\install.ps1 -Action Status
-.\tools\install.ps1 -Action Rollback -Version <版ID>
+$package = .\scripts\package.ps1
+.\scripts\package.ps1 -Verify $package.Path
+.\scripts\write-scoop-manifest.ps1 -PackageArchive $package.Path -Output out/packages/nskkzime.json
 ```
 
-- 各版を `%ProgramFiles%\nskkzime\versions\<マニフェストのSHA-256>` に置き、x64・x86のDLLを登録する。
-  旧版のファイルは残す。失敗や中断は `-Action Recover` で変更前に戻す。
-- brokerをHKCUのRunに登録し、通常権限のExplorer経由で起動し直す。
-  データが仮想化されたアプリ（パッケージ化されたターミナルなど）から実行すると、HKCUへの書き込みが
-  別の場所に行くため拒否する。スタートメニューから起動したPowerShellを使う。
-- 起動中のアプリは古いDLLを使い続ける。全体を切り替えるにはサインアウト・サインインする。
-- 版番号は `CMakeLists.txt` の `project(... VERSION ...)` で管理する。梱包時はビルドの
-  `CMakeCache.txt` から取得し、キャッシュのハッシュがバイナリーのビルド情報と一致することも確認する。
-  `-Output` で出力先を変更できる。ZIPと `.zip.sha256` は上書きしない。
-- ZIPにはマニフェスト（版番号・ハッシュ・依存DLL・ビルド情報）、本体のMIT Licenseと依存ライセンスを含める。
-  モデル・辞書・設定は含めない。各バイナリーにはビルド元のrevisionと内容ハッシュを埋め込み、
-  別のビルドが混ざったZIPは作らない。署名はしていない。
+既定の出力は `out/packages/nskkzime-v<版番号>-windows-x64.zip` と `.zip.sha256`。
+版番号は `CMakeLists.txt` の `project(... VERSION ...)` で管理する。梱包時にCMakeキャッシュとバイナリーのビルド情報を照合する。
+既存のZIPとチェックサムは上書きしない。別名で作成するときは `package.ps1 -Output` で指定する。
+展開後の導入・更新・復旧には、同梱の `bin/nskkzime_setup.exe` を使う。[配布版の手順](PACKAGE_README.md#導入更新解除)
+
+## ARM64実験版
+
+Windows 11 ARM64向けに、ARM64XのTSF DLLとARM64の推論サーバー・brokerを組み合わせる。
+32bitアプリ用のDLLは `x86/` に置く。一般公開するx64版やScoopとは別に梱包する。
+
+### ビルドと未登録試験
+
+x64の開発PCでVisual Studio 2022 17.11以降を使う。MSVCのARM64・ARM64ECツールとClangCLを追加する。
+推論にはzenzのtokenizer差分を適用したllama.cppを使う。[依存元とパッチ](../third_party/README.md#upstream-llamacpp-experiment)
+
+```powershell
+.\scripts\prepare-zenz.ps1 -UpstreamExperimental
+.\scripts\build-arm64x.ps1 -Jobs 4
+.\scripts\prepare-arm64x-tests.ps1 -OutputDirectory out/tmp/arm64x-tests
+```
+
+ビルド先は `out/arm64x/Release/`。試験用の出力先には新しいフォルダーを指定し、フォルダーごと実機へコピーする。
+実機の対話セッションでPowerShell 7を開き、そのフォルダーから `.\run-arm64x-tests.ps1` を実行する。
+IMEを登録せずにARM64・x64・ARM64EC・x86の各ホストでDLLを読み込む。
+
+モデルなしの[ARM64 CI](../.github/workflows/arm64.yml)は、Windows 2022でクロスビルドと梱包検査を実行する。
+`CiHeadlessNoModel` で用意した成果物をWindows 11 ARMへ渡し、非UIテストと4種類のホストでのロードを検証する。
+
+### 実機での入力と導入
+
+一時登録試験には、nskkzimeを登録していない実機を使う。
+転送したフォルダーで、同じユーザーのnative ARM64 PowerShell 7から次の順に実行する。
+
+```powershell
+.\run-arm64x-registration.ps1 -Action Plan -Name surface-01
+.\run-arm64x-registration.ps1 -Action Register -Name surface-01   # 管理者権限
+.\run-arm64x-input-probes.ps1 -Name surface-01 -WithZenz          # 通常権限、RDP画面を開いたまま実行
+.\run-arm64x-registration.ps1 -Action Unregister -Name surface-01 # 入力試験の成否を問わず管理者権限で解除
+```
+
+中断時や解除に失敗したときは、同じユーザーの管理者権限で `-Action Recover` と同じ `-Name` を指定する。
+実験版のZIPを作るには開発PCで `.\scripts\package-arm64x.ps1` を使う。
+導入前の検査、更新、復旧、解除は[ARM64パッケージの手順](ARM64_PACKAGE_README.md)を参照。
+
+2026年10月のSurface実機試験では、4種類のホストでの推論付き入力、Edgeでの手入力、実験版の導入・更新・復旧・解除を確認した。
+サインイン時のbroker起動と、未登録のbrokerのスリープ復帰も確認した。
+入力途中のスリープ復帰、消費電力、クリーン環境への導入は未検証。個別の試験手順と結果は[当時の検証記録](https://github.com/nekomimist/nskkzime/blob/b62e3648e343b8eaa63deec137732aada90cdcf8/docs/ARM64.md)に残している。
 
 ## 公開
 
-`main` へのpushとpull requestでは、GitHub ActionsがWindows 2022でx64・x86のReleaseをビルドし、
-テストとパッケージ検査を実行する。モデルはCIでは取得せず、実モデルが必要なテストはスキップする。
-ZIPと `.zip.sha256` はActionsのartifactに保存する。
+GitHub Actionsは `main` へのpushとpull requestでx64・x86のReleaseをビルドする。
+Windows 2022でテストを実行し、パッケージを検査する。ZIP、チェックサム、Scoop用の定義をartifactに保存する。
+CIではモデルを取得しないため、実モデルを使うテストはスキップする。
 
 公開するときは `CMakeLists.txt` の版番号を更新してコミットし、同じ版の `v<版番号>` タグをpushする。
 ビルド・テスト・検査が成功し、タグとビルドの版番号が一致した場合だけ、通常のGitHub Releaseを
@@ -154,8 +161,8 @@ git -C out\reference\AJIMEE-Bench checkout --detach 401666cd56d1a570c2021798b64b
 python -B scripts\evaluate.py --dictionary SKK-JISYO.utf8.L --ajimee out\reference\AJIMEE-Bench\JWTD_v2\v1\evaluation_items.json --rounds 3 --stress-rounds 5 --key-rounds 1000 --output out\reports\evaluation-new
 ```
 
-- 単体の計測（Ryzen 9 7950X3D、4スレッド）: 5候補の生成 p50 45ms／p95 70ms、3候補の採点 p50 27ms／p95 29ms、
-  サーバー起動からhelloまで約62ms（OSのファイルキャッシュあり）。
+- Ryzen 9 7950X3Dの4スレッドで計測。5候補の生成はp50 45ms／p95 70ms、3候補の採点はp50 27ms／p95 29ms。
+  OSのファイルキャッシュがある状態で、サーバー起動からhelloまで約62ms。
 - AJIMEE-Bench 200例（左文脈あり）: 生成の第一候補が173例で正解、IMEの候補統合規則まで適用すると145例。
 - 自作の診断28例: 辞書候補の採点で第一候補の正解が11例から27例へ（文脈なしでは10例に悪化）。
 - 128文字以上の長い読みの生成は失敗するか、内容が欠ける。
@@ -163,8 +170,8 @@ python -B scripts\evaluate.py --dictionary SKK-JISYO.utf8.L --ajimee out\referen
 
 ### DDSKKとの比較
 
-`tests/fixtures/ddskk-comparison.json` に、GNU Emacs 30.2＋DDSKK `e8bf68b` と同じ辞書・キー列で
-取った84例の結果を記録している（一致79例、相違5例。相違は [USAGE.md](USAGE.md#ddskkとの違い)）。
+[DDSKKとの比較例](../tests/fixtures/ddskk-comparison.json)には、SKK標準とAZIKのキー列ごとに両IMEの期待値を記録している。
+比較にはGNU Emacs 30.2とDDSKK `e8bf68b` を使う。操作上の違いは[使い方と仕様](USAGE.md#ddskkとの違い)を参照。
 CTestの `ddskk_contract` はnskkzime側の結果だけを検証する。DDSKK側を実行し直すには次を使う。
 
 ```powershell

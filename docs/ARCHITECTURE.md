@@ -33,7 +33,8 @@ CLI: nskkzime_config.exe、nskkzime_user_dictionary.exe、skk_trace.exe
 | `src/server` | 推論プロトコル、推論の方針（生成・採点の判断）、zenzバックエンド |
 | `src/windows` | TSF、設定、辞書キャッシュ、学習・推論・brokerのIPC |
 | `src/tools` | CLI、GUI、broker・推論サーバー、入力検証アプリ |
-| `third_party` | nlohmann/json、JIS X 0212対応表、skk-zenzのprompt/model |
+| `src/setup` | x64配布版の検証・導入・復旧を担うCLI |
+| `third_party` | nlohmann/json、JIS X 0212対応表、skk-zenzのprompt/model、辞書の展開に使うtinf |
 
 ## 入力コアとTSF
 
@@ -41,8 +42,9 @@ CLI: nskkzime_config.exe、nskkzime_user_dictionary.exe、skk_trace.exe
 TSF側は次の状態をコピー上で計算し、本文の編集が成功したときだけ採用する。
 編集に失敗したキーは消費しない。学習・削除のイベントも編集成功後にだけ配送する。
 
-`text_service` はTSFの通知とキー処理、`tsf_edit` は編集セッション、`composition_session` は
-本文への反映とcompositionの寿命、`inference_session` は推論の待機・識別・取消を担当する。
+`text_service` はTSFの通知とキー処理を受け持ち、`tsf_edit` が編集セッションを開く。
+`composition_session` は本文への反映とcompositionの寿命を管理する。
+`inference_session` は推論の待機・識別・取消を担当する。
 矢印やアプリのショートカットを渡す前には、`OnTestKeyDown` 内でcompositionを終了する。
 標準EDITのように一時contextの親文書を公開するホストでは、親の本文・選択・通知を使う。
 親文書は表示属性を描かないため、未確定範囲の下に透過ウィンドウで下線だけを重ねる（`composition_underline`）。
@@ -68,7 +70,8 @@ GUIの保存先へ同じ値を渡す。辞書本体はバックグラウンド�
   ファイル先頭の世代だけを確認する。
 - 再送の重複排除のため、送り手ID（プロセスごと）と連番を保存する。IDは最近の1,024個だけ保持する。
 - IMEは未保存の学習・削除を受付順に検索結果へ反映し、選択中の候補一覧は変えない。
-  保存に失敗した分は待ち行列に残し、間隔を空けて再試行する。
+  ロックや書き込みに失敗したときは間隔を空けて再試行する。
+  辞書の容量を超えた場合は、その更新だけを待ち行列から外し、次の学習や削除を続ける。
 
 ## 推論
 
@@ -81,7 +84,7 @@ GUIの保存先へ同じ値を渡す。辞書本体はバックグラウンド�
 | 採点（Rerank） | `zenz-rerank=on` で変換を開始した | 最良の候補が第一候補を閾値より上回れば先頭へ移す |
 
 採点は最初の候補を表示する前に、最大 `zenz-rerank-wait-ms`（既定100ms）待つ。
-サーバーがなければその間に起動する。間に合わなければ辞書順で表示し、非同期で採点を続ける。
+サーバーがなければその間に起動する。表示に間に合わなければ辞書順で表示し、同じ採点要求の結果を非同期で受け取る。
 生成と遅れた採点は、作業スレッドからUIスレッドへ戻り、非同期の編集セッションで反映する。
 反映前に要求ID・コアのrevision・composition・文脈世代・前後の本文・入力属性・期限を照合し、
 入力が変わっていれば捨てる。候補を操作した後は順位を変えない。
@@ -126,8 +129,12 @@ GUIの保存先へ同じ値を渡す。辞書本体はバックグラウンド�
 
 ## AppContainer
 
-Windows検索（`MicrosoftWindows.Client.CBS_cw5n1h2txyewy`）とMicrosoft Store
-（`Microsoft.WindowsStore_8wekyb3d8bbwe`）のAppContainerでは、DLLが私用ファイルを読めない。
+Windows検索とMicrosoft StoreのAppContainerでは、DLLが私用ファイルを読めない。
+パッケージ名はそれぞれ次のとおり。
+
+- Windows検索 — `MicrosoftWindows.Client.CBS_cw5n1h2txyewy`
+- Microsoft Store — `Microsoft.WindowsStore_8wekyb3d8bbwe`
+
 brokerは通常権限で常駐し、コンテナーSIDとセッションごとの名前空間にパイプを作る。
 初回に設定・ローマ字・解析済み辞書を1つのバイナリーにまとめて渡し（`broker_snapshot`）、以後は学習の保存・推論・入力ログを代行する。
 要求は4文字の操作名・設定の世代・本体の順に並べる。本体は推論ならJSON、学習なら独自バイナリー（`encode_learning`）で、デスクトップで使うものと同じ形にする。
@@ -151,12 +158,12 @@ brokerは通常権限で常駐し、コンテナーSIDとセッションごと�
 | `%LOCALAPPDATA%\nskkzime\settings.ini` | 設定（`NSKKZIME_CONFIG` で別のファイルを指定できる） |
 | 設定と同じフォルダーの `user-dictionary.nskkdb` | ユーザー辞書（学習・登録した語） |
 | 設定と同じフォルダーの `dictionary-cache-v1\` | 解析済み辞書のキャッシュ |
-| `%LOCALAPPDATA%\nskkzime\diagnostics\` | brokerの診断ログ |
+| 設定と同じフォルダーの `diagnostics\` | brokerの診断ログ |
 | `%ProgramFiles%\nskkzime\versions\<版ID>\` | 導入した各版のプログラム |
 
 ## 主な制約
 
-- 配布版はx64 Windows向け。zenzサーバーはAVX2/FMA/F16C/BMI2が必要（`nskkzime_config --check-cpu` で確認）。ARM64の実験構成と検証状況は[ARM64対応のロードマップ](ARM64.md)を参照。
-- ARM64の実験構成はARM64X TSF DLLとnative ARM64のserver/broker、x86 companionを組み合わせる。ARM64・x64・ARM64EC・x86の検証ホストで直接ロードと一時登録経由の推論付きRichEdit/EDIT入力・元IMEへの復帰を確認した。native ARM64のEdgeでは専用プロファイルでの手入力も確認した。他の一般アプリ、クリーン環境への導入と一般配布は未確認である。
+- 通常の配布版はx64 Windows向け。zenzサーバーにはAVX2/FMA/F16C/BMI2が必要（`nskkzime_config --check-cpu` で確認）。
+- Windows 11 ARM64での構成と実機試験の範囲は[ARM64実験版](DEVELOPMENT.md#arm64実験版)を参照。
 - 設定・辞書の変更は、利用するアプリを起動し直すと反映される（ファイルの監視はしない）。
-- 許可したAppContainer以外のUWPアプリとARM64向けの一般配布は対象外。ARM64は専用入口から実験パッケージを作成・検証できる。管理者として実行したアプリ・低整合性プロセスとの連携は未検証。
+- UWPアプリの対応範囲は上記のAppContainerに限る。管理者として実行したアプリ・低整合性プロセスとの連携は未検証。

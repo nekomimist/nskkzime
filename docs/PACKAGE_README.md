@@ -5,8 +5,8 @@ Windows x64用のSKK風IME。zenzによる推論サーバーを同梱した開�
 
 ## 内容と前提
 
-- `bin/`: IME DLL、推論サーバー（`nkkz-ime-server.exe`）、AppContainer用broker、
-  設定GUI、学習辞書の管理GUI、設定CLI、辞書管理CLI、入力検証アプリ
+- `bin/` にIME DLL、推論サーバー（`nkkz-ime-server.exe`）、AppContainer用brokerを収録。
+  設定と学習辞書の管理に使うGUI・CLI、入力検証アプリもここにある。
 - `bin/x86/`: 32bitアプリ用のIME DLLと入力検証アプリ（推論・GUIはx64版を共用）
 - `bin/nskkzime_setup.exe`: 導入・検証・更新・復旧・登録解除を行う専用CLI
 - `tools/`: 開発用のPowerShell入口とZIP検査スクリプト
@@ -14,8 +14,8 @@ Windows x64用のSKK風IME。zenzによる推論サーバーを同梱した開�
 - `tools/scoop.ps1`: Scoopから専用CLIを通常権限で起動する処理
 - Visual C++ v14 Redistributable のx64とx86が必要（同梱しない）。
 - zenzにはAVX2/FMA/F16C/BMI2に対応したCPUが必要。`.\bin\nskkzime_config.exe --check-cpu` で確認できる。
-- モデルは zenz-v3.2-small の `ggml-model-Q5_K_M.gguf`
-  （SHA-256 `29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673`）を想定している。
+- 推奨モデルは zenz-v3.2-small の `ggml-model-Q5_K_M.gguf`。
+  SHA-256は `29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673`。
 
 ```powershell
 .\bin\nskkzime_setup.exe --action Verify # 展開したファイルの検査（PowerShell 7は不要）
@@ -44,7 +44,7 @@ Windows x64用のSKK風IME。zenzによる推論サーバーを同梱した開�
 配布物は無署名。ハッシュ検証はファイルの整合性を検査し、発行元の身元は保証しない。
 EXE形式でも、会社のEDRや実行ポリシーで停止する場合がある。
 
-導入後は入力モード「あ／ア／A」の右クリックメニューから「設定…」を開く。
+導入後は入力モード「あ／ア／A／Ａ」の右クリックメニューから「設定…」を開く。
 「辞書」で標準辞書をダウンロードする。zenzを使う場合は「AI推論 (zenz)」で推奨モデルも取得し、
 「zenz による変換を使う」をオンにする。手元のファイルも指定できる。
 「保存」を押してから `bin/ime_probe.exe` を起動し、入力を確認する。推論サーバーは同梱版を使う。
