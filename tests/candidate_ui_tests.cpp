@@ -91,6 +91,11 @@ void presenter_positions() {
     composition->range.Attach(new test_host::Range(context->doc, 0, 0));
     Engine engine(demo_dictionary()); type(engine, "Kanji"); engine.handle({KeyCode::Space});
     CandidatePresenter presenter;
+    view->clipped = TRUE;
+    presenter.update(host.Get(), context.Get(), engine);
+    presenter.locate(context.Get(), composition.Get(), 1, 7);
+    check(presenter.presentation_available(), "visible clipped range hid candidates");
+    view->clipped = FALSE;
     presenter.update(host.Get(), context.Get(), engine, {}, false);
     presenter.locate(context.Get(), composition.Get(), 1, 7, true); // No visible candidate list yet.
     engine.handle({KeyCode::Space}); engine.handle({KeyCode::Space});
@@ -109,7 +114,7 @@ void presenter_positions() {
     presenter.locate(context.Get(), composition.Get(), 1, 7);
     RECT after{}; check(GetWindowRect(popup_window, &after) && !EqualRect(&before, &after), "ready layout did not move the registration window");
 
-    // A different view/session or explicitly clipped range cannot reuse it.
+    // A different view or session cannot reuse the previous anchor.
     ComPtr<test_host::ContextView> replacement; replacement.Attach(new test_host::ContextView);
     replacement->text_status = TF_E_NOLAYOUT; context->active_view = replacement.Get();
     presenter.locate(context.Get(), composition.Get(), 1, 7);
@@ -118,8 +123,20 @@ void presenter_positions() {
     view->text_status = TF_E_NOLAYOUT; presenter.locate(context.Get(), composition.Get(), 1, 8);
     check(!presenter.presentation_available(), "new composition session reused a stale position");
     view->text_status = S_OK; presenter.locate(context.Get(), composition.Get(), 1, 8);
-    view->clipped = TRUE; presenter.locate(context.Get(), composition.Get(), 1, 8);
-    check(!presenter.presentation_available(), "clipped editor remained visible");
+    // Office shapes mark even a visible, zero-width caret as clipped.
+    const auto saved_rect = view->rect;
+    view->clipped = TRUE;
+    view->rect = {0, -5, 0, 12};
+    presenter.locate(context.Get(), composition.Get(), 1, 8);
+    check(presenter.presentation_available(), "partially visible caret hid registration");
+    view->rect = {view->viewport.right, 10, view->viewport.right, 30};
+    presenter.locate(context.Get(), composition.Get(), 1, 8);
+    check(!presenter.presentation_available(), "offscreen caret kept registration visible");
+    view->rect = saved_rect;
+    view->screen_status = E_FAIL;
+    presenter.locate(context.Get(), composition.Get(), 1, 8);
+    check(!presenter.presentation_available(), "failed viewport query restored registration");
+    view->screen_status = S_OK;
     view->clipped = FALSE; presenter.locate(context.Get(), composition.Get(), 1, 8);
     view->text_status = E_FAIL; presenter.locate(context.Get(), composition.Get(), 1, 8);
     check(!presenter.presentation_available(), "hard layout failure reused a cached position");

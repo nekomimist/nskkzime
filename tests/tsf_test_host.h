@@ -322,6 +322,8 @@ class ContextView final : public ITfContextView {
 public:
     HRESULT text_status = S_OK;
     RECT rect{100, 100, 110, 120};
+    RECT viewport{0, 0, 1000, 800};
+    HRESULT screen_status = S_OK;
     BOOL clipped = FALSE;
     HWND window = GetDesktopWindow();
     unsigned queries = 0;
@@ -336,7 +338,7 @@ public:
         *out = rect; *cut = clipped; return status;
     }
     HRESULT STDMETHODCALLTYPE GetWnd(HWND* out) override { *out = window; return S_OK; }
-    HRESULT STDMETHODCALLTYPE GetScreenExt(RECT* out) override { *out = {0, 0, 1000, 800}; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetScreenExt(RECT* out) override { *out = viewport; return screen_status; }
     UNUSED_METHOD(GetRangeFromPoint, TfEditCookie, const POINT*, DWORD, ITfRange**)
 };
 class Context final : public ITfContext, public ITfContextComposition, public ITfInsertAtSelection, public ITfSource {

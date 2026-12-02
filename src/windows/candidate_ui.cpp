@@ -61,6 +61,16 @@ SIZE measure_text(HDC dc, HFONT font, std::wstring_view text) noexcept {
 bool is_generated_source(CandidateSource source) noexcept {
     return source == CandidateSource::GeneratedLong || source == CandidateSource::GeneratedFallback;
 }
+
+bool clip_anchor_to_view(ITfContextView* view, RECT& anchor) noexcept {
+    RECT viewport{};
+    if (FAILED(view->GetScreenExt(&viewport))) return false;
+    RECT bounds = anchor;
+    // A collapsed TSF range can be a vertical line. Give it one pixel for
+    // the intersection test, including a caret at the viewport's left edge.
+    if (bounds.left == bounds.right && bounds.left < viewport.right) ++bounds.right;
+    return IntersectRect(&anchor, &bounds, &viewport) != FALSE;
+}
 } // namespace
 
 std::optional<std::size_t> candidate_row_at_top(POINT point, SIZE client, int top, int line_height,
@@ -1078,6 +1088,12 @@ void CandidatePresenter::locate(ITfContext* context, ITfComposition* composition
     trace(L"anchor", hr, clipped, rect.bottom > rect.top);
     trace(L"owner", owner != nullptr);
     if (generation != generation_) return;
+    // Office shapes report clipped text even when the caret is visible.
+    if (SUCCEEDED(hr) && clipped) {
+        const bool visible = clip_anchor_to_view(view.Get(), rect);
+        if (generation != generation_) return;
+        if (!visible) { unavailable(); return; }
+    }
     if (owner && !IsWindow(owner)) { unavailable(); return; }
     if (hr == TF_E_NOLAYOUT && !clipped && position_context_.Get() == target.Get() &&
         position_composition_.Get() == current.Get() && position_session_ == session &&
@@ -1087,7 +1103,7 @@ void CandidatePresenter::locate(ITfContext* context, ITfComposition* composition
         if (list && list_.Get() == list.Get()) list->locate(owner, &position_);
         return;
     }
-    if (FAILED(hr) || clipped || rect.bottom <= rect.top) { unavailable(); return; }
+    if (FAILED(hr) || rect.bottom <= rect.top) { unavailable(); return; }
     position_context_ = target; position_composition_ = current; position_view_ = view_identity;
     position_owner_ = owner; position_ = rect; position_session_ = session;
     if (list && list_.Get() == list.Get()) list->locate(owner, &rect);
