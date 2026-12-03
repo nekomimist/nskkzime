@@ -37,23 +37,8 @@ Json Installation::journal() const {
         require(record.at(key).is_null() || (record.at(key).is_string() && version_id(record.at(key).get<std::string>())), "Invalid journal version ID");
     return record;
 }
-Json Installation::status() const {
-    no_reparse(root_);
-    const auto dll = backend_.read_registration(false), x86 = backend_.read_registration(true);
-    std::string version;
-    try { version = managed(dll); } catch (const std::exception&) { /* Status still reports unmanaged paths. */ }
-    auto available = Json::array();
-    const auto versions = root_ / L"versions";
-    no_reparse(versions);
-    if (fs::exists(versions)) for (const auto& item : fs::directory_iterator(versions)) {
-        no_reparse(item.path());
-        if (item.is_directory() && version_id(utf8(item.path().filename().native()))) available.push_back(utf8(item.path().filename().native()));
-    }
-    std::sort(available.begin(), available.end());
-    return {{"Root", utf8(root_.native())}, {"RegisteredDll", utf8(dll.native())}, {"RegisteredX86Dll", utf8(x86.native())},
-        {"ManagedVersion", version}, {"Pending", journal()}, {"AvailableVersions", available}};
-}
 void Installation::preflight(const std::string& target) const {
+    require(target.empty() || !removal_pending(target), "Version removal is pending; reinstall the package to use it");
     const auto current = managed(backend_.read_registration(false));
     const auto x86 = managed(backend_.read_registration(true), true);
     std::set<std::string> versions{current, x86, target};
@@ -66,6 +51,21 @@ Bundle Installation::stage(const fs::path& source) {
     const auto bundle = verify_(source);
     const auto destination = root_ / L"versions" / wide(bundle.version);
     no_reparse(destination);
+    if (removal_pending(bundle.version)) {
+        require(journal().is_null(), "Pending transaction; run Recover first");
+        std::optional<Bundle> intact;
+        try { intact = installed(bundle.version); }
+        catch (const std::exception&) { /* A partial bundle needs to be removed before staging. */ }
+        if (intact) {
+            // Reinstall can reuse a verified package if removal stopped before changing any files.
+            fs::remove(root_ / L"pruning" / wide(bundle.version));
+            return std::move(*intact);
+        }
+        require(bundle.version != managed(backend_.read_registration(false)) &&
+            bundle.version != managed(backend_.read_registration(true), true), "Cannot finish removal of a registered version");
+        // The original format is fixed by the same manifest ID.
+        remove_version(bundle.version, bundle.format);
+    }
     if (fs::exists(destination)) return installed(bundle.version);
     fs::create_directory(root_ / L"versions");
     const auto staging = root_ / wide("staging-" + unique_suffix());
@@ -83,6 +83,11 @@ Bundle Installation::stage(const fs::path& source) {
 }
 void Installation::assert_registration(bool x86, const fs::path& expected) const {
     require(same_path(backend_.read_registration(x86), expected), "IME registration changed unexpectedly");
+}
+std::string Installation::registered_version() const {
+    const auto current = managed(backend_.read_registration(false));
+    assert_registration(true, current.empty() ? fs::path{} : installed(current).x86());
+    return current;
 }
 void Installation::set_target(const std::string& target, const std::vector<std::string>& allowed) {
     const auto current = backend_.read_registration(false), companion = backend_.read_registration(true);
@@ -116,8 +121,7 @@ void Installation::set_target(const std::string& target, const std::vector<std::
 void Installation::transition(const std::string& target) {
     require(journal().is_null(), "Pending transaction; run Recover first");
     preflight(target);
-    const auto previous = managed(backend_.read_registration(false));
-    assert_registration(true, previous.empty() ? fs::path{} : installed(previous).x86());
+    const auto previous = registered_version();
     if (previous == target) { backend_.set_startup(target.empty() ? fs::path{} : installed(target).broker()); return; }
     const auto temporary = root_ / wide("transaction-" + unique_suffix() + ".tmp");
     const Json record{{"format_version", 2}, {"previous", previous.empty() ? Json(nullptr) : Json(previous)}, {"target", target.empty() ? Json(nullptr) : Json(target)}};
@@ -141,8 +145,7 @@ void Installation::recover() {
     preflight();
     const auto record = journal();
     if (record.is_null()) {
-        const auto current = managed(backend_.read_registration(false));
-        assert_registration(true, current.empty() ? fs::path{} : installed(current).x86());
+        const auto current = registered_version();
         backend_.set_startup(current.empty() ? fs::path{} : installed(current).broker());
         return;
     }

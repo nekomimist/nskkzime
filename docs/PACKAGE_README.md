@@ -29,8 +29,8 @@ Windows x64用のSKK風IME。zenzによる推論サーバーを同梱した開�
 その場合はExplorerから通常の端末を開き、表示された理由を確認する。
 
 ```powershell
-.\bin\nskkzime_setup.exe --action Install    # 導入・更新（旧版のファイルは残す）
-.\bin\nskkzime_setup.exe --action Status     # 登録中の版と、残っている版の一覧
+.\bin\nskkzime_setup.exe --action Install    # 導入・更新
+.\bin\nskkzime_setup.exe --action Status     # 登録中の版と、戻せる版の一覧
 .\bin\nskkzime_setup.exe --action Rollback --version '<Statusで確認した版ID>'
 .\bin\nskkzime_setup.exe --action Recover    # 失敗・中断した更新を元に戻す
 .\bin\nskkzime_setup.exe --action Unregister # 登録の解除（ファイルと設定は残す）
@@ -48,6 +48,17 @@ EXE形式でも、会社のEDRや実行ポリシーで停止する場合があ�
 「辞書」で標準辞書をダウンロードする。zenzを使う場合は「AI推論 (zenz)」で推奨モデルも取得し、
 「zenz による変換を使う」をオンにする。手元のファイルも指定できる。
 「保存」を押してから `bin/ime_probe.exe` を起動し、入力を確認する。推論サーバーは同梱版を使う。
+
+### 旧版の保持と復旧
+
+ZIPとScoopのどちらから導入しても、`Install` が成功すると登録中の版と直近3版を残し、それより古いIME本体を削除する。
+版は登録した順に数える。同じ版IDで入れ直しても枠は増えず、`Rollback` で戻した版は登録順の先頭に移る。
+整理機能を初めて使うPCでは、導入前に登録されている版を優先し、ほかの旧版の順序はフォルダーの作成日時から推定する。
+
+使用中などで削除できない版は、次に `Install` が成功したときに再試行する。理由は `setup.log` で確認できる。
+`Status` の `AvailableVersions` は戻せる版IDを新しい順に示す。削除を始めた版は、完了まで `PendingRemoval` に表示する。
+IME本体を戻すには `Rollback` に版IDを指定する。設定や学習辞書は引き続き現在のファイルを使うため、
+旧版がその形式に対応しているか確認する。
 
 ## ライセンス
 

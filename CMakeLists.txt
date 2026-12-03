@@ -91,7 +91,7 @@ endif()
 
 if(WIN32)
   # Deployment is independent of inference and never invokes a scripting host.
-  add_library(nskkzime_setup_core STATIC src/setup/package.cpp src/setup/installation.cpp src/setup/windows.cpp)
+  add_library(nskkzime_setup_core STATIC src/setup/package.cpp src/setup/installation.cpp src/setup/retention.cpp src/setup/windows.cpp)
   target_include_directories(nskkzime_setup_core PUBLIC src/setup)
   target_include_directories(nskkzime_setup_core SYSTEM PUBLIC third_party)
   target_link_libraries(nskkzime_setup_core PUBLIC project_options bcrypt advapi32 shell32 ole32)

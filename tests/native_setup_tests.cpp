@@ -1,6 +1,8 @@
 #include "platform.h"
 #include <shellapi.h>
 #include <iostream>
+#include <memory>
+#include <utility>
 
 using namespace nskkzime::setup;
 namespace {
@@ -74,6 +76,102 @@ void startup_command_test(const fs::path& root) {
     DWORD code = 0;
     win_check(GetExitCodeProcess(process.value, &code), "Read startup child result");
     check(code == 23, "Startup command launched the wrong child or lost its arguments");
+}
+void retention_test(const fs::path& root) {
+    fs::create_directory(root);
+    fs::path native, x86, startup;
+    bool fail_registration = false;
+    Installation install(root, {
+        [&](bool companion) { return companion ? x86 : native; },
+        [&](const fs::path& dll, bool remove) {
+            if (!remove && std::exchange(fail_registration, false)) throw std::runtime_error("injected registration failure");
+            (dll.parent_path().filename() == L"x86" ? x86 : native) = remove ? fs::path{} : dll;
+        },
+        [&](const fs::path& broker) { startup = broker; }});
+
+    auto source = [&](char id, int format = 8) {
+        return fixture(root / std::string(1, id), format, std::string(1, id)).directory;
+    };
+    const auto legacy = source('A', 2);
+    auto manifest = parse_json(read_file(legacy / L"manifest.json"));
+    manifest.erase("binary_build_metadata");
+    replace_file(legacy / L"manifest.json", manifest.dump());
+    wchar_t system[MAX_PATH]{};
+    win_check(GetSystemDirectoryW(system, MAX_PATH) != 0, "Find system directory");
+    fs::copy_file(fs::path(system) / L"version.dll", legacy / L"bin/nskkzime_tsf.dll", fs::copy_options::overwrite_existing);
+    rehash(legacy, "bin/nskkzime_tsf.dll");
+    const auto a = install.stage(legacy), b = install.stage(source('B')), c = install.stage(source('C')), d = install.stage(source('D'));
+    uint64_t ticks = 116444736000000000ull;
+    for (const auto* version : {&a, &b, &c, &d}) {
+        const FILETIME created{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
+        ticks += 10000000;
+        Handle directory(CreateFileW(version->directory.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+        win_check(directory.value != INVALID_HANDLE_VALUE && SetFileTime(directory.value, &created, nullptr, nullptr), "Set legacy directory age");
+    }
+    install.transition(d.version); // A machine updated by setup before it recorded any history.
+    std::vector<std::string> warnings;
+    auto warn = [&](const std::string& message) { warnings.push_back(message); };
+    auto run_install = [&](const fs::path& path) {
+        auto previous = install.remember_current();
+        const auto target = install.stage(path);
+        install.transition(target.version);
+        install.prune_versions(previous, warn);
+        return target;
+    };
+    const auto verify_available = [&](std::initializer_list<std::string> expected) {
+        check(install.status().at("AvailableVersions") == Json(expected), "Unexpected available version order");
+    };
+    const auto new_source = source('E');
+    using Module = std::unique_ptr<std::remove_pointer_t<HMODULE>, decltype(&FreeLibrary)>;
+    Module loaded(LoadLibraryExW(a.dll().c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES), FreeLibrary);
+    win_check(loaded != nullptr, "Map an old DLL before cleanup");
+    const auto e = run_install(new_source);
+    check(warnings.size() == 1 && warnings.front().find(a.version) != std::string::npos, "A loaded DLL must defer removal of the entire bundle");
+    check(install.installed(a.version).version == a.version, "Deferral changed the old bundle");
+    check(install.status().at("PendingRemoval").empty(), "Deferral should leave rollback available");
+    verify_available({e.version, d.version, c.version, b.version, a.version});
+    loaded.reset();
+    warnings.clear();
+    run_install(new_source);
+    check(warnings.empty() && !fs::exists(a.directory), "Reinstall did not retry removal or consumed a retention slot");
+    verify_available({e.version, d.version, c.version, b.version});
+
+    install.remember_current();
+    install.transition(c.version);
+    verify_available({c.version, e.version, d.version, b.version});
+    const auto next_source = source('F');
+    fail_registration = true;
+    fails([&] { run_install(next_source); }, "previous registration restored");
+    check(fs::exists(b.directory) && same_path(native, c.dll()), "Failed install pruned or changed the active bundle");
+    const auto f = run_install(next_source);
+    verify_available({f.version, c.version, e.version, d.version});
+    check(!fs::exists(b.directory) && same_path(startup, f.broker()), "Install after rollback kept the wrong set");
+
+    auto mark_partial = [&](const Bundle& partial) {
+        const auto marker = root / L"pruning" / wide(partial.version);
+        fs::create_directories(marker.parent_path());
+        write_new(marker, R"({"format_version":1,"package_format":8})");
+        fs::remove(partial.dll());
+        return marker;
+    };
+    const auto g_source = source('G');
+    const auto g = install.stage(g_source);
+    const auto g_marker = mark_partial(g);
+    verify_available({f.version, c.version, e.version, d.version});
+    check(install.status().at("PendingRemoval") == Json::array({g.version}), "Partial bundle must be reported as pending removal");
+    fails([&] { install.transition(g.version); }, "removal is pending");
+    const auto h = install.stage(source('H'));
+    const auto h_marker = mark_partial(h);
+    write_new(root / L"transaction.json", Json{{"format_version", 2}, {"previous", f.version}, {"target", e.version}}.dump());
+    fails([&] { install.prune_versions(f.version, warn); }, "Pending transaction");
+    check(fs::exists(h.directory), "Pruned while a transaction was pending");
+    install.recover();
+    check(fs::exists(h.directory), "Recovery pruned versions");
+    run_install(g_source);
+    check(!fs::exists(g_marker) && !fs::exists(h_marker) && !fs::exists(h.directory), "Interrupted removal was not retried");
+    verify_available({g.version, f.version, c.version, e.version});
+    check(warnings.empty(), "Clean retries unexpectedly warned");
 }
 }
 int wmain(int argc, wchar_t** argv) {
@@ -187,7 +285,8 @@ int wmain(int argc, wchar_t** argv) {
         fails([&] { install.recover(); }, "Invalid journal"); check(calls == before_reject, "Malformed journal changed registration");
         fs::remove(managed_root / L"transaction.json");
         check(!install.status().at("AvailableVersions").empty(), "Status must retain available versions");
-        std::cout << "PASS native package validation, legacy migration, both ABI transitions, failure rollback, journal recovery, quoting and ACL rejection\n";
+        retention_test(root / L"retention");
+        std::cout << "PASS native package validation, legacy migration, both ABI transitions, failure rollback, journal recovery, version retention, quoting and ACL rejection\n";
         no_reparse(root); fs::remove_all(root); return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << " (fixtures retained at " << utf8(root.native()) << ")\n"; return 1; }
 }

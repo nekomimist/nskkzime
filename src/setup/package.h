@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace nskkzime::setup {
@@ -26,6 +27,7 @@ void write_new(const fs::path& path, const std::string& data);
 std::string sha256(const std::string& bytes);
 Json parse_json(const std::string& bytes);
 bool version_id(const std::string& value);
+bool package_directory(std::string_view relative);
 std::vector<std::string> package_names(int format);
 struct Bundle {
     fs::path directory;

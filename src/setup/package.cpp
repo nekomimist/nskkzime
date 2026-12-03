@@ -96,6 +96,9 @@ Json parse_json(const std::string& bytes) {
 bool version_id(const std::string& value) {
     return value.size() == 64 && value.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
+bool package_directory(std::string_view relative) {
+    return relative == "bin" || relative == "bin/x86" || relative == "tools" || relative == "licenses";
+}
 std::vector<std::string> package_names(int format) {
     require((format >= 2 && format <= 6) || format == 8, "Unsupported x64 package format");
     std::vector<std::string> names{"bin/nskkzime_tsf.dll", "bin/nskkzime_settings.exe", "bin/nskkzime_dictionary_gui.exe",
@@ -201,7 +204,7 @@ Bundle verify_package(const fs::path& directory) {
     for (const auto& item : fs::recursive_directory_iterator(bundle.directory)) {
         no_reparse(item.path());
         const auto relative = utf8(item.path().lexically_relative(bundle.directory).generic_wstring());
-        if (item.is_directory()) require(relative == "bin" || relative == "bin/x86" || relative == "tools" || relative == "licenses", "Unexpected package directory");
+        if (item.is_directory()) require(package_directory(relative), "Unexpected package directory");
         else require(item.is_regular_file() && expected.contains(relative), "Unexpected package file: " + relative);
     }
     if (!identities.empty()) {

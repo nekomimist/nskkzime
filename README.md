@@ -39,7 +39,9 @@ IME本体は `%ProgramFiles%\nskkzime` に配置し、Scoopのフォルダーに
 取得したパッケージを保持する。導入・更新・解除は同じ管理ユーザーが行う。Scoopのglobal installは対象外。
 
 更新時は使用中のアプリを閉じて `scoop update`、`scoop update nskkzime` を実行する。
-旧版の本体は復旧用に残す。
+更新に成功すると、登録中のIME本体と直近3版を復旧用に残す。詳しくは [旧版の保持と復旧](docs/PACKAGE_README.md#旧版の保持と復旧) を参照。
+Scoopの展開先に残る旧版を削除するには `scoop cleanup nskkzime` を実行する。
+旧版のダウンロードキャッシュも整理する場合は `--cache` を付ける。
 
 `scoop uninstall nskkzime` はIME登録とbrokerの起動登録を解除し、
 本体・設定・学習辞書は保持する。本体も削除する場合は [完全削除](docs/PACKAGE_README.md#完全削除) を参照。
