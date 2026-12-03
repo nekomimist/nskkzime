@@ -105,12 +105,14 @@ int main() {
         files.files.push_back(cache);
 
         config.settings.input_method = InputMethod::Azik; config.settings.azik_keyboard = AzikKeyboard::Us101;
+        config.settings.azik_options = {.correct_initial_shift = true, .apostrophe_kana_key = true};
         config.settings.romaji_rules.clear();
         const auto azik = decode(build_broker_snapshot(config, dictionary_configuration_id(config)));
         const auto azik_settings = parse_settings(azik.settings);
         const auto azik_profile = resolve_input_profile(azik_settings, azik.romaji);
         check(azik_profile.method() == InputMethod::Azik && azik_profile.keyboard() == AzikKeyboard::Us101 &&
-            azik_profile.rules()->find("q")->output == U"ん" && azik_profile.rules()->find("'")->output == U"ー", "empty broker overlay lost AZIK profile");
+            azik_profile.rules()->find("q")->output == U"ん" && azik_profile.correct_initial_shift() && azik_profile.kana_key() == '\'',
+            "empty broker overlay lost AZIK profile");
         config.settings.romaji_rules = files.root / "missing-azik.tsv";
         const auto azik_fallback = decode(build_broker_snapshot(config, dictionary_configuration_id(config)));
         check(!azik_fallback.complete && resolve_input_profile(parse_settings(azik_fallback.settings), azik_fallback.romaji).method() == InputMethod::Azik,

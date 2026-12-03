@@ -87,6 +87,14 @@ int wmain(int argc,wchar_t** argv) {
                 check(!eaten && modifiers.context->doc->text == L"漢字", "modified deletion became a dictionary command");
             }
         }
+        {
+            { std::ofstream out(config, std::ios::binary);
+              out << "version=1\nlearning=off\ninput-method=azik\nazik-keyboard=us101\n"
+                     "azik-initial-shift=on\nazik-kana-key=apostrophe\n"; }
+            Session custom(factory.Get());
+            custom.type("KA'kA[{kA"); custom.key(VK_RETURN);
+            check(custom.context->doc->text == L"カヵ「ヵ", "AZIK options did not reach TSF input");
+        }
         std::cout<<"PASS saved SKK/AZIK profiles, JIS/US, deletion keys, transactional edits, snapshots and fallback\n"; result=0;
     } catch(const std::exception& e) {std::cerr<<"FAIL "<<e.what()<<'\n';}
     if(library)FreeLibrary(library); CoUninitialize(); SetKeyboardState(keyboard);

@@ -93,6 +93,13 @@ const SettingField setting_fields[] = {
         s.azik_keyboard = parse_choice(value, "jp106", AzikKeyboard::Jp106, "us101", AzikKeyboard::Us101,
             "azik-keyboard must equal jp106 or us101");
     }},
+    {"azik-initial-shift", "duplicate input profile setting", [](AppSettings& s, std::string_view value) {
+        s.azik_options.correct_initial_shift = parse_toggle(value, "azik-initial-shift must equal on or off");
+    }},
+    {"azik-kana-key", "duplicate input profile setting", [](AppSettings& s, std::string_view value) {
+        s.azik_options.apostrophe_kana_key = parse_choice(value, "layout", false, "apostrophe", true,
+            "azik-kana-key must equal layout or apostrophe");
+    }},
     {"romaji", "romaji must appear at most once", [](AppSettings& s, std::string_view value) {
         s.romaji_rules = parse_storage_path(value);
     }},
@@ -167,6 +174,8 @@ std::string serialize(const AppSettings& settings) {
         throw std::invalid_argument("invalid AZIK keyboard");
     if (settings.input_method == InputMethod::Azik) bytes += "input-method=azik\n";
     if (settings.azik_keyboard == AzikKeyboard::Us101) bytes += "azik-keyboard=us101\n";
+    if (settings.azik_options.correct_initial_shift) bytes += "azik-initial-shift=on\n";
+    if (settings.azik_options.apostrophe_kana_key) bytes += "azik-kana-key=apostrophe\n";
     validate_ui_settings(settings.ui);
     if (settings.ui.font != default_ui_font) bytes += "ui-font=" + utf8_message(settings.ui.font) + "\n";
     if (settings.ui.show_input_mode) bytes += "show-input-mode=on\n";

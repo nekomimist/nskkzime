@@ -68,6 +68,7 @@ void Engine::clear_composition() {
     forget_.reset();
     input_.stage = Stage::Direct;
     input_.abbrev = false;
+    input_.shifted_reading_start = false;
     input_.romaji.clear(); input_.reading.clear(); input_.okuri.clear(); input_.okuri_letter = 0; input_.deleted_okuri = 0;
     input_.candidates.reset(); input_.candidate_index = 0;
     input_.candidates_touched = input_.generation_attempted = false;
@@ -561,6 +562,7 @@ char Engine::normalize_shifted_character(char ch, Result& result) {
         if (input_.stage == Stage::Direct) {
             if (!azik) append(input_.romaji.flush(), result);
             input_.stage = Stage::Reading;
+            input_.shifted_reading_start = profile_.correct_initial_shift() && (ch == 'k' || ch == 'w');
         } else if (input_.stage == Stage::Reading && !input_.reading.empty()) {
             append(input_.romaji.flush(), result);
             input_.stage = Stage::Okuri; input_.okuri_letter = ch;
@@ -593,6 +595,15 @@ void Engine::handle_character(char ch, Result& result) {
 }
 Result Engine::handle_input(Key key) {
     Result result; result.consumed = true;
+    if (input_.shifted_reading_start) {
+        input_.shifted_reading_start = false;
+        const auto& pending = input_.romaji.pending();
+        if (key.code == KeyCode::Character && input_.reading.empty() &&
+            ((pending == "k" && (key.character == 'A' || key.character == 'E')) ||
+             (pending == "w" && key.character == 'A'))) {
+            key.character = static_cast<char>(key.character - 'A' + 'a');
+        }
+    }
     if (input_.stage == Stage::Selecting) input_.candidates_touched = true;
     if (handle_candidate_key(key, result)) return result;
     if (key.code == KeyCode::Hiragana) {

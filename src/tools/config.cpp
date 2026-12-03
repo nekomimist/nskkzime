@@ -30,6 +30,8 @@ void help() {
         "  --set-startup-ime-off on|off  Start applications with the IME off\n"
         "  --set-input-method skk|azik  Select built-in SKK or DDSKK-style AZIK\n"
         "  --set-azik-keyboard jp106|us101  Select AZIK punctuation keys\n"
+        "  --set-azik-initial-shift on|off  Treat initial KA/KE/WA as Ka/Ke/Wa in AZIK readings\n"
+        "  --set-azik-kana-key layout|apostrophe  Select the AZIK kana command key\n"
         "  --set-romaji PATH         Validate and save a custom UTF-8 romaji rules file\n"
         "  --reset-romaji            Use built-in romaji rules\n"
         "  --set-candidate-show-after N  Show the list on conversion step N (1..99)\n"
@@ -56,7 +58,7 @@ void help() {
 using Arguments = std::span<wchar_t* const>;
 enum class Action {
     Show, Check, SetDictionaries, DisableDictionaries, SetLearning, SetStartupImeOff,
-    SetInputMethod, SetAzikKeyboard, SetRomaji, ResetRomaji, SetCandidateShowAfter,
+    SetInputMethod, SetAzikKeyboard, SetAzikInitialShift, SetAzikKanaKey, SetRomaji, ResetRomaji, SetCandidateShowAfter,
     SetCandidateKeys, SetOffKeyExclusions, SetZenz, DisableInference, SetZenzMinLength,
     SetZenzRerank, SetZenzRerankLearn, SetZenzLearning, SetZenzUnknownContext,
     EnableInputLog, DisableInputLog, EnableTsfLog, DisableTsfLog
@@ -154,6 +156,15 @@ void update_input(AppSettings& settings, Action action, Arguments args) {
         const std::wstring_view value(args[0]);
         if (value != L"jp106" && value != L"us101") throw std::invalid_argument("AZIK keyboard must equal jp106 or us101");
         settings.azik_keyboard = value == L"us101" ? AzikKeyboard::Us101 : AzikKeyboard::Jp106;
+        break;
+    }
+    case Action::SetAzikInitialShift:
+        settings.azik_options.correct_initial_shift = parse_toggle(args[0], "azik-initial-shift must equal on or off");
+        break;
+    case Action::SetAzikKanaKey: {
+        const std::wstring_view value(args[0]);
+        if (value != L"layout" && value != L"apostrophe") throw std::invalid_argument("azik-kana-key must equal layout or apostrophe");
+        settings.azik_options.apostrophe_kana_key = value == L"apostrophe";
         break;
     }
     case Action::SetRomaji:
@@ -254,6 +265,8 @@ const CommandSpec commands[] = {
     {L"--set-startup-ime-off", Action::SetStartupImeOff, 1, 1, set_toggle},
     {L"--set-input-method", Action::SetInputMethod, 1, 1, set_input},
     {L"--set-azik-keyboard", Action::SetAzikKeyboard, 1, 1, set_input},
+    {L"--set-azik-initial-shift", Action::SetAzikInitialShift, 1, 1, set_input},
+    {L"--set-azik-kana-key", Action::SetAzikKanaKey, 1, 1, set_input},
     {L"--set-romaji", Action::SetRomaji, 1, 1, set_input},
     {L"--reset-romaji", Action::ResetRomaji, 0, 0, set_input},
     {L"--set-candidate-show-after", Action::SetCandidateShowAfter, 1, 1, set_candidates},

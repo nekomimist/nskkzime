@@ -166,7 +166,8 @@ struct PageHandles {
     // Dictionaries
     HWND lbl_dict_desc = nullptr, lbl_learn_desc = nullptr;
     // Input & Keys
-    HWND lbl_method = nullptr, lbl_azik = nullptr, lbl_romaji_file = nullptr, lbl_romaji_desc = nullptr;
+    HWND lbl_method = nullptr, lbl_azik = nullptr, lbl_azik_kana_key = nullptr;
+    HWND lbl_romaji_file = nullptr, lbl_romaji_desc = nullptr;
     HWND lbl_startup_desc = nullptr, lbl_off_desc = nullptr, lbl_off_name = nullptr, lbl_off_note = nullptr;
     // Inference
     HWND lbl_model = nullptr, lbl_server_note = nullptr, lbl_zenz_note = nullptr;
@@ -931,6 +932,8 @@ void update_enabled(Editor& editor) {
 
     const bool azik = SendDlgItemMessageW(p_input, IDC_INPUT_METHOD, CB_GETCURSEL, 0, 0) == 1;
     set_enabled(p_input, IDC_AZIK_KEYBOARD, azik);
+    set_enabled(p_input, IDC_AZIK_KANA_KEY, azik);
+    set_enabled(p_input, IDC_AZIK_INITIAL_SHIFT, azik);
     const bool custom_romaji = is_checked(p_input, IDC_CUSTOM_ROMAJI);
     set_enabled(p_input, IDC_ROMAJI_PATH, custom_romaji);
     set_enabled(p_input, IDC_ROMAJI_BROWSE, custom_romaji);
@@ -1032,6 +1035,9 @@ void reload(Editor& editor) {
             settings.input_method == InputMethod::Azik ? 1 : 0, 0);
         SendDlgItemMessageW(p_input, IDC_AZIK_KEYBOARD, CB_SETCURSEL,
             settings.azik_keyboard == AzikKeyboard::Us101 ? 1 : 0, 0);
+        SendDlgItemMessageW(p_input, IDC_AZIK_KANA_KEY, CB_SETCURSEL,
+            settings.azik_options.apostrophe_kana_key ? 1 : 0, 0);
+        set_checked(p_input, IDC_AZIK_INITIAL_SHIFT, settings.azik_options.correct_initial_shift);
         set_checked(p_input, IDC_CUSTOM_ROMAJI, !settings.romaji_rules.empty());
         set_item_text(p_input, IDC_ROMAJI_PATH, settings.romaji_rules.native());
         set_checked(p_input, IDC_STARTUP_IME_OFF, settings.startup_ime_off);
@@ -1111,11 +1117,14 @@ AppSettings build_draft(Editor& editor) {
     result.romaji_rules = is_checked(p_input, IDC_CUSTOM_ROMAJI) ? get_item_text(p_input, IDC_ROMAJI_PATH) : L"";
     const auto method = SendDlgItemMessageW(p_input, IDC_INPUT_METHOD, CB_GETCURSEL, 0, 0);
     const auto keyboard = SendDlgItemMessageW(p_input, IDC_AZIK_KEYBOARD, CB_GETCURSEL, 0, 0);
-    if ((method != 0 && method != 1) || (keyboard != 0 && keyboard != 1)) {
-        throw std::invalid_argument("入力方式とAZIKの配列を選んでください。");
+    const auto kana_key = SendDlgItemMessageW(p_input, IDC_AZIK_KANA_KEY, CB_GETCURSEL, 0, 0);
+    if ((method != 0 && method != 1) || (keyboard != 0 && keyboard != 1) || (kana_key != 0 && kana_key != 1)) {
+        throw std::invalid_argument("入力方式、AZIKの配列とカナ変換キーを選んでください。");
     }
     result.input_method = method == 1 ? InputMethod::Azik : InputMethod::Skk;
     result.azik_keyboard = keyboard == 1 ? AzikKeyboard::Us101 : AzikKeyboard::Jp106;
+    result.azik_options.apostrophe_kana_key = kana_key == 1;
+    result.azik_options.correct_initial_shift = is_checked(p_input, IDC_AZIK_INITIAL_SHIFT);
     if (is_checked(p_input, IDC_CUSTOM_ROMAJI) && result.romaji_rules.empty()) {
         throw std::invalid_argument("ローマ字ルールのファイルを指定してください。");
     }
@@ -1497,6 +1506,12 @@ void create_pages(Editor& editor) {
         SendMessageW(cb_azik, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"日本語JIS（106/109）"));
         SendMessageW(cb_azik, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"英語US（101/104）"));
 
+        handles.lbl_azik_kana_key = make_static(p, L"カナ変換キー(&T)");
+        const HWND cb_kana_key = make_combo(p, IDC_AZIK_KANA_KEY);
+        SendMessageW(cb_kana_key, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"配列標準（JIS は @、US は [）"));
+        SendMessageW(cb_kana_key, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"'（アポストロフィ）"));
+        make_checkbox(p, L"読み始めの KA・KE・WA を「か・け・わ」にする(&S)", IDC_AZIK_INITIAL_SHIFT, editor);
+
         make_checkbox(p, L"独自のローマ字ルールを使う(&C)", IDC_CUSTOM_ROMAJI, editor);
         handles.lbl_romaji_file = make_static(p, L"ルールファイル（UTF-8 TSV）(&F)");
         make_edit(p, IDC_ROMAJI_PATH);
@@ -1775,7 +1790,12 @@ int layout_page(Editor& editor, SettingsCategory cat, int width) {
         y += ctrl_h + gap;
         move(handles.lbl_azik, inner_x, y + s(4), inner_w - combo_w - s(12), lbl_h);
         move_item(p, IDC_AZIK_KEYBOARD, inner_x + inner_w - combo_w, y, combo_w, s(120));
-        y += ctrl_h + s(12);
+        y += ctrl_h + gap;
+        move(handles.lbl_azik_kana_key, inner_x, y + s(4), inner_w - combo_w - s(12), lbl_h);
+        move_item(p, IDC_AZIK_KANA_KEY, inner_x + inner_w - combo_w, y, combo_w, s(120));
+        y += ctrl_h + gap;
+        move_item(p, IDC_AZIK_INITIAL_SHIFT, inner_x, y, inner_w, chk_h);
+        y += chk_h + s(12);
 
         move_item(p, IDC_CUSTOM_ROMAJI, inner_x, y, inner_w, chk_h);
         y += chk_h + s(8);
@@ -2635,6 +2655,8 @@ bool is_setting_control_id(int id) noexcept {
     case IDC_LEARNING:
     case IDC_INPUT_METHOD:
     case IDC_AZIK_KEYBOARD:
+    case IDC_AZIK_KANA_KEY:
+    case IDC_AZIK_INITIAL_SHIFT:
     case IDC_CUSTOM_ROMAJI:
     case IDC_ROMAJI_PATH:
     case IDC_STARTUP_IME_OFF:

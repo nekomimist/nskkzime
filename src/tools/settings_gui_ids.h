@@ -42,6 +42,8 @@
 #define IDC_OFF_KEY_BROWSE 1308
 #define IDC_OFF_KEY_NAME 1309
 #define IDC_OFF_KEY_ADD 1310
+#define IDC_AZIK_KANA_KEY 1311
+#define IDC_AZIK_INITIAL_SHIFT 1312
 
 // Page 3: AI Inference (zenz)
 #define IDC_ZENZ 1400

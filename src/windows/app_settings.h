@@ -35,6 +35,7 @@ struct AppSettings {
     UiSettings ui;
     InputMethod input_method = InputMethod::Skk;
     AzikKeyboard azik_keyboard = AzikKeyboard::Jp106;
+    AzikOptions azik_options;
 };
 void validate_zenz_settings(const ZenzSettings&, bool check_files = false);
 void validate_tsf_log_settings(const AppSettings::TsfLogSettings&, bool check_files = false);

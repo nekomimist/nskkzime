@@ -11,6 +11,7 @@ void equal(std::u32string_view actual, std::u32string_view expected) {
 struct Session {
     Engine engine;
     std::u32string output;
+    explicit Session(InputProfile profile) : engine(demo_dictionary(), true, std::move(profile)) {}
     explicit Session(AzikKeyboard keyboard = AzikKeyboard::Jp106, std::shared_ptr<const Dictionary> dictionary = demo_dictionary())
         : engine(std::move(dictionary), true, InputProfile::built_in(InputMethod::Azik, keyboard)) {}
     Result key(KeyCode code) { auto result = engine.handle({code}); output += result.committed; return result; }
@@ -37,6 +38,43 @@ int main() {
                 catch (const std::invalid_argument&) { rejected = true; }
                 check(rejected, "custom rule hid a profile command");
             }
+            const auto check_reading = [](Session& session, std::string_view keys, std::u32string_view expected) {
+                session.type(keys);
+                equal(session.engine.preedit(), expected);
+                session.key(KeyCode::Cancel);
+            };
+            check_reading(input, "KA", U"▽ヵ");
+            check_reading(input, "KE", U"▽ヶ");
+            check_reading(input, "WA", U"▽ゎ");
+
+            Session shift(InputProfile::built_in(InputMethod::Azik, keyboard, {.correct_initial_shift = true}));
+            check_reading(shift, "KA", U"▽か");
+            check_reading(shift, "KE", U"▽け");
+            check_reading(shift, "WA", U"▽わ");
+            shift.type("kAkEwA"); equal(shift.output, U"ヵヶゎ");
+            check_reading(shift, std::string(1, profile.reading_key()) + "kA", U"▽ヵ");
+            check_reading(shift, "KakE", U"▽かヶ");
+            Session carry(InputProfile::built_in(InputMethod::Azik, keyboard, {.correct_initial_shift = true})
+                .overlay("version=1\ntk\tあ\tk\n"));
+            check_reading(carry, "tKA", U"▽あヵ");
+            shift.type("K"); shift.key(KeyCode::Backspace);
+            check_reading(shift, "kA", U"▽ヵ");
+            shift.type("K"); shift.key(KeyCode::Cancel);
+            shift.type("kE"); equal(shift.output, U"ヵヶゎヶ");
+
+            const auto remapped = InputProfile::built_in(InputMethod::Azik, keyboard, {.apostrophe_kana_key = true});
+            Session kana(remapped);
+            kana.type("'ka'Ka'"); equal(kana.output, U"カカ");
+            check_reading(kana, "KA", U"▽ヵ");
+            kana.type("[-n'"); equal(kana.output, U"カカ「ーん");
+            if (keyboard == AzikKeyboard::Us101) {
+                kana.type("x'x["); equal(kana.output, U"カカ「ーん'「");
+            }
+            bool rejected = false;
+            try { remapped.overlay("version=1\n'\tい\n"); } catch (const std::invalid_argument&) { rejected = true; }
+            check(rejected, "apostrophe command was available to overlays");
+            Session custom_key(remapped.overlay("version=1\n" + std::string(1, profile.kana_key()) + "\tあ\n"));
+            custom_key.type(std::string(1, profile.kana_key())); equal(custom_key.output, U"あ");
         }
         Session commands;
         commands.type("Q"); equal(commands.engine.preedit(), U"▽ん");

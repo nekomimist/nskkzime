@@ -41,6 +41,8 @@ nskkzime_config.exe --check
 | `romaji` | なし | 独自のローマ字ルールファイル |
 | `input-method` | skk | ローマ字入力方式。`skk`（SKK標準）か `azik`（DDSKK方式） |
 | `azik-keyboard` | jp106 | AZIKの記号キー配列。`jp106`（日本語JIS）か `us101`（英語US） |
+| `azik-initial-shift` | off | `on` で読み始めの `KA`・`KE`・`WA` を「か・け・わ」にする |
+| `azik-kana-key` | layout | カナ変換キー。`layout`（配列標準）か `apostrophe`（`'`） |
 | `candidate-show-after` | 1 | 候補一覧を表示するまでのSpace回数（1〜99） |
 | `candidate-keys` | numbers | 一覧の選択キー。`numbers`（1〜7）か `asdfjkl` |
 | `ui-font` | Yu Gothic UI | 入力UI共通のフォント名（最大31 UTF-16コード単位）。未インストールのフォントはWindowsが代替する |
@@ -282,6 +284,19 @@ nskkzime_config.exe --set-input-method skk   # SKK標準へ戻す
 | 長音「ー」 | `:` または `-` | `'` または `-` |
 | 促音から送り仮名を開始 | `+`（Shift＋`;`） | `:`（Shift＋`;`） |
 | 矢印「←↓↑→」 | `xxh/xxj/xxk/xxl` | 同左 |
+
+「入力・キー操作」で、次の2項目を個別に変更できる。
+
+- 「読み始めの KA・KE・WA を『か・け・わ』にする」をオンにすると、`KA` で「▽か」から変換を始める。
+  直接入力では `kA`・`kE`・`wA` で「ヵ・ヶ・ゎ」を入力できる。
+  英語USで「▽ヵ」から始めるには、`{` で読みを開始してから `kA` を打つ。
+- 「カナ変換キー」でアポストロフィを選ぶと、`'` でかな・カナを切り替えられる。
+  読みの途中で押すと、`Ka'` →「カ」のように確定する。英語USでは `[` で `「`、`-` で `ー` を入力できる。
+
+```powershell
+nskkzime_config.exe --set-azik-initial-shift on
+nskkzime_config.exe --set-azik-kana-key apostrophe
+```
 
 `l/L` による英数・全英への切り替えはSKK標準と同じ。
 候補選択中の `X` は候補を確定して次のシャ行の読みを始める。学習語の削除にはCtrl+DかDelを使う。
