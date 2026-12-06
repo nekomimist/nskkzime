@@ -161,7 +161,7 @@ private:
         Mode mode = Mode::Hiragana;
         Stage stage = Stage::Direct;
         bool abbrev = false;
-        bool shifted_reading_start = false; // The preceding K or W opened this reading.
+        bool shifted_kana_start = false; // The preceding K or W started a reading or okuri.
         Romaji romaji;
         std::u32string reading, okuri;
         // Selection can delete displayed okuri without changing dictionary identity.

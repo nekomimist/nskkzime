@@ -68,7 +68,7 @@ void Engine::clear_composition() {
     forget_.reset();
     input_.stage = Stage::Direct;
     input_.abbrev = false;
-    input_.shifted_reading_start = false;
+    input_.shifted_kana_start = false;
     input_.romaji.clear(); input_.reading.clear(); input_.okuri.clear(); input_.okuri_letter = 0; input_.deleted_okuri = 0;
     input_.candidates.reset(); input_.candidate_index = 0;
     input_.candidates_touched = input_.generation_attempted = false;
@@ -559,14 +559,15 @@ char Engine::normalize_shifted_character(char ch, Result& result) {
     const bool shifted_sokuon = azik && ch == profile_.shifted_sokuon_key();
     if (((ch >= 'A' && ch <= 'Z') || shifted_sokuon) && !input_.romaji.accepts(ch)) {
         ch = shifted_sokuon ? ';' : static_cast<char>(ch - 'A' + 'a');
+        const auto previous_stage = input_.stage;
         if (input_.stage == Stage::Direct) {
             if (!azik) append(input_.romaji.flush(), result);
             input_.stage = Stage::Reading;
-            input_.shifted_reading_start = profile_.correct_initial_shift() && (ch == 'k' || ch == 'w');
         } else if (input_.stage == Stage::Reading && !input_.reading.empty()) {
             append(input_.romaji.flush(), result);
             input_.stage = Stage::Okuri; input_.okuri_letter = ch;
         }
+        input_.shifted_kana_start = input_.stage != previous_stage && profile_.correct_initial_shift() && (ch == 'k' || ch == 'w');
         // While forming the first kana or an established okuri, an extra
         // shifted letter continues the romaji (KAnji, KYOu, KaKU, KOroNDe).
     }
@@ -595,10 +596,11 @@ void Engine::handle_character(char ch, Result& result) {
 }
 Result Engine::handle_input(Key key) {
     Result result; result.consumed = true;
-    if (input_.shifted_reading_start) {
-        input_.shifted_reading_start = false;
+    if (input_.shifted_kana_start) {
+        input_.shifted_kana_start = false;
         const auto& pending = input_.romaji.pending();
-        if (key.code == KeyCode::Character && input_.reading.empty() &&
+        const auto& kana = input_.stage == Stage::Okuri ? input_.okuri : input_.reading;
+        if (key.code == KeyCode::Character && kana.empty() &&
             ((pending == "k" && (key.character == 'A' || key.character == 'E')) ||
              (pending == "w" && key.character == 'A'))) {
             key.character = static_cast<char>(key.character - 'A' + 'a');

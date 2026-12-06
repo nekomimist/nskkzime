@@ -11,7 +11,8 @@ void equal(std::u32string_view actual, std::u32string_view expected) {
 struct Session {
     Engine engine;
     std::u32string output;
-    explicit Session(InputProfile profile) : engine(demo_dictionary(), true, std::move(profile)) {}
+    explicit Session(InputProfile profile, std::shared_ptr<const Dictionary> dictionary = demo_dictionary())
+        : engine(std::move(dictionary), true, std::move(profile)) {}
     explicit Session(AzikKeyboard keyboard = AzikKeyboard::Jp106, std::shared_ptr<const Dictionary> dictionary = demo_dictionary())
         : engine(std::move(dictionary), true, InputProfile::built_in(InputMethod::Azik, keyboard)) {}
     Result key(KeyCode code) { auto result = engine.handle({code}); output += result.committed; return result; }
@@ -93,6 +94,8 @@ int main() {
         dictionary->add({U"はな", 's'}, {{"speak", U"話", {}}});
         dictionary->add({U"い", 't'}, {{"go", U"行", {}}});
         dictionary->add({U"ろん", 'j'}, {{"discuss", U"論", {}}});
+        dictionary->add({U"ひ", 'k'}, {{"attract", U"惹", {}}});
+        dictionary->add({U"あじ", 'w'}, {{"taste", U"味", {}}});
         for (const auto keyboard : {AzikKeyboard::Jp106, AzikKeyboard::Us101}) {
             Session okuri(keyboard, dictionary);
             okuri.type("TaCi"); equal(okuri.engine.composition_text(), U"立ち");
@@ -106,6 +109,16 @@ int main() {
             okuri.type("RonZi"); equal(okuri.engine.composition_text(), U"論じ");
             learned = okuri.key(KeyCode::Enter);
             check(learned.learning && learned.learning->key == LookupKey{U"ろん", 'j'}, "zi did not use DDSKK's ji prefix");
+
+            okuri.type("HiKA"); equal(okuri.engine.preedit(), U"▼惹ヵ");
+            Session corrected(InputProfile::built_in(InputMethod::Azik, keyboard, {.correct_initial_shift = true}), dictionary);
+            corrected.type("HiKA"); equal(corrected.engine.preedit(), U"▼惹か");
+            learned = corrected.key(KeyCode::Enter);
+            check(learned.learning && learned.learning->key == LookupKey{U"ひ", 'k'} && learned.learning->okuri == U"か", "shifted okuri learning");
+            corrected.type("reru"); equal(corrected.output, U"惹かれる");
+            corrected.type("HiKE"); equal(corrected.engine.preedit(), U"▼惹け");
+            corrected.key(KeyCode::Enter);
+            corrected.type("AjiWA"); equal(corrected.engine.preedit(), U"▼味わ");
         }
         Session registration;
         registration.type("Mici"); registration.key(KeyCode::Space);

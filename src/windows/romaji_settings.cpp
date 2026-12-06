@@ -15,7 +15,7 @@ InputProfile resolve_input_profile(const AppSettings& settings, std::string_view
 std::wstring input_profile_status(const AppSettings& settings) {
     if (settings.input_method == InputMethod::Skk) return L"入力方式: SKK標準";
     std::wstring description = settings.azik_keyboard == AzikKeyboard::Jp106 ? L"入力方式: AZIK（DDSKK方式・日本語JIS）" : L"入力方式: AZIK（DDSKK方式・英語US）";
-    if (settings.azik_options.correct_initial_shift) description += L" / 読み始めのShift補正あり";
+    if (settings.azik_options.correct_initial_shift) description += L" / 読み・送り仮名の先頭でShift補正あり";
     if (settings.azik_options.apostrophe_kana_key) description += L" / カナ変換キー: '";
     return description;
 }

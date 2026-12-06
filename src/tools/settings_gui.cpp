@@ -1510,7 +1510,7 @@ void create_pages(Editor& editor) {
         const HWND cb_kana_key = make_combo(p, IDC_AZIK_KANA_KEY);
         SendMessageW(cb_kana_key, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"配列標準（JIS は @、US は [）"));
         SendMessageW(cb_kana_key, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"'（アポストロフィ）"));
-        make_checkbox(p, L"読み始めの KA・KE・WA を「か・け・わ」にする(&S)", IDC_AZIK_INITIAL_SHIFT, editor);
+        make_checkbox(p, L"読み・送り仮名の先頭で KA・KE・WA を「か・け・わ」にする(&S)", IDC_AZIK_INITIAL_SHIFT, editor);
 
         make_checkbox(p, L"独自のローマ字ルールを使う(&C)", IDC_CUSTOM_ROMAJI, editor);
         handles.lbl_romaji_file = make_static(p, L"ルールファイル（UTF-8 TSV）(&F)");

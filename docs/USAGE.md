@@ -41,7 +41,7 @@ nskkzime_config.exe --check
 | `romaji` | なし | 独自のローマ字ルールファイル |
 | `input-method` | skk | ローマ字入力方式。`skk`（SKK標準）か `azik`（DDSKK方式） |
 | `azik-keyboard` | jp106 | AZIKの記号キー配列。`jp106`（日本語JIS）か `us101`（英語US） |
-| `azik-initial-shift` | off | `on` で読み始めの `KA`・`KE`・`WA` を「か・け・わ」にする |
+| `azik-initial-shift` | off | `on` で読み・送り仮名の先頭の `KA`・`KE`・`WA` を「か・け・わ」にする |
 | `azik-kana-key` | layout | カナ変換キー。`layout`（配列標準）か `apostrophe`（`'`） |
 | `candidate-show-after` | 1 | 候補一覧を表示するまでのSpace回数（1〜99） |
 | `candidate-keys` | numbers | 一覧の選択キー。`numbers`（1〜7）か `asdfjkl` |
@@ -287,7 +287,8 @@ nskkzime_config.exe --set-input-method skk   # SKK標準へ戻す
 
 「入力・キー操作」で、次の2項目を個別に変更できる。
 
-- 「読み始めの KA・KE・WA を『か・け・わ』にする」をオンにすると、`KA` で「▽か」から変換を始める。
+- 「読み・送り仮名の先頭で KA・KE・WA を『か・け・わ』にする」をオンにすると、`KA` で「▽か」から変換を始める。
+  `HiKA` では送り仮名が「か」になり、「惹か」を選んでから `reru` を打つと「惹かれる」になる。
   直接入力では `kA`・`kE`・`wA` で「ヵ・ヶ・ゎ」を入力できる。
   英語USで「▽ヵ」から始めるには、`{` で読みを開始してから `kA` を打つ。
 - 「カナ変換キー」でアポストロフィを選ぶと、`'` でかな・カナを切り替えられる。

@@ -30,7 +30,7 @@ void help() {
         "  --set-startup-ime-off on|off  Start applications with the IME off\n"
         "  --set-input-method skk|azik  Select built-in SKK or DDSKK-style AZIK\n"
         "  --set-azik-keyboard jp106|us101  Select AZIK punctuation keys\n"
-        "  --set-azik-initial-shift on|off  Treat initial KA/KE/WA as Ka/Ke/Wa in AZIK readings\n"
+        "  --set-azik-initial-shift on|off  Treat KA/KE/WA as Ka/Ke/Wa at the start of an AZIK reading or okuri\n"
         "  --set-azik-kana-key layout|apostrophe  Select the AZIK kana command key\n"
         "  --set-romaji PATH         Validate and save a custom UTF-8 romaji rules file\n"
         "  --reset-romaji            Use built-in romaji rules\n"
