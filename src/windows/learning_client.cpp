@@ -20,6 +20,22 @@ HMODULE pin_module() {
     return module;
 }
 }
+struct ScopedLearningRead::Projection {
+    std::string client;
+    std::vector<LookupKey> keys;
+    std::u32string okuri;
+    UserDictionary data;
+    std::vector<LearningRequest> pending;
+
+    bool contains(const LookupKey& key) const {
+        return std::find(keys.begin(), keys.end(), key) != keys.end();
+    }
+    bool covers(std::string_view owner, std::span<const LookupKey> requested, std::u32string_view suffix) const {
+        // A suffix query also returns the generic scope and boost for each key.
+        return client == owner && (suffix.empty() || suffix == okuri) &&
+            std::ranges::all_of(requested, [&](const LookupKey& key) { return contains(key); });
+    }
+};
 ScopedLearningRead::ScopedLearningRead(std::function<bool()> allowed)
     : check_(std::move(allowed)), previous_(std::exchange(current_read, this)) {}
 ScopedLearningRead::~ScopedLearningRead() { current_read = previous_; }
@@ -64,9 +80,9 @@ struct LearningDictionary::State {
     void update_status(std::wstring value) { const std::lock_guard lock(mutex); report = std::move(value); }
     struct StaleSettings : std::runtime_error { StaleSettings() : std::runtime_error("stale settings") {} };
     // Broker-backed workers only; others read and write the file themselves.
-    std::string exchange(std::string_view body, DWORD timeout = 1500) const {
+    std::string exchange(std::string_view body, ULONGLONG deadline = 0) const {
         NativeHandle cancel(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-        auto response = container_operation(BrokerOperation::Learning, container_generation, body, GetTickCount64() + timeout, cancel.get());
+        auto response = container_operation(BrokerOperation::Learning, container_generation, body, deadline ? deadline : GetTickCount64() + 1500, cancel.get());
         if (response == "STAL") throw StaleSettings();
         return response;
     }
@@ -77,21 +93,36 @@ struct LearningDictionary::State {
             return;
         }
         if (!ScopedLearningRead::allowed()) return;
-        // Preserve the pending view even when the writer acknowledges an edit
-        // during the query. Never hold the worker mutex across a pipe call.
-        std::vector<LearningRequest> pending;
-        {
+        auto& edit = *current_read;
+        const auto remember_pending = [&](ScopedLearningRead::Projection& view) {
             const std::lock_guard lock(mutex);
+            const auto seen = view.pending.empty() ? 0 : view.pending.back().sequence;
             for (const auto& item : queue) {
-                if (std::find(keys.begin(), keys.end(), item.event.key) != keys.end()) pending.push_back(item);
+                if (item.sequence > seen && view.contains(item.event.key)) view.pending.push_back(item);
             }
+        };
+        if (!edit.projection_ || !edit.projection_->covers(client, keys, okuri)) {
+            auto view = std::make_unique<ScopedLearningRead::Projection>();
+            view->client = client;
+            view->keys.assign(keys.begin(), keys.end());
+            view->okuri = okuri;
+            // Keep pending updates visible if the worker acknowledges one
+            // during the call. No worker lock crosses the process boundary.
+            remember_pending(*view);
+            const auto now = GetTickCount64();
+            if (!edit.deadline_) edit.deadline_ = now + 75;
+            if (now >= edit.deadline_) {
+                visit(view->data, view->pending);
+                return;
+            }
+            try {
+                const auto response = exchange(learning_lookup_request(keys, okuri), edit.deadline_);
+                if (response.size() <= learning_lookup_limit) view->data = UserDictionary::parse(response);
+            } catch (...) { /* Reuse the base dictionary on failed lookups within this edit. */ }
+            edit.projection_ = std::move(view);
         }
-        UserDictionary data;
-        try {
-            const auto response = exchange(learning_lookup_request(keys, okuri), 75);
-            if (response.size() <= learning_lookup_limit) data = UserDictionary::parse(response);
-        } catch (...) { /* An offline or older broker leaves the base dictionary available. */ }
-        visit(data, pending);
+        remember_pending(*edit.projection_);
+        visit(edit.projection_->data, edit.projection_->pending);
     }
     // Only ordinary or virtualized desktop readers synchronize full snapshots.
     std::shared_ptr<UserDictionary> refresh(std::uint64_t revision) {

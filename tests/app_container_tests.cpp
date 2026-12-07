@@ -476,18 +476,32 @@ int container_test(bool denied, bool real_model) {
         request.event.rerank_gap = 4.0;
         check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY",
             "external container write");
-        const ScopedLearningRead allow_lookup([] { return true; });
-        const auto dictionary = container_runtime_dictionary(); const auto end = GetTickCount64() + 3000; bool seen = false;
-        while (!seen && GetTickCount64() < end) { seen = !dictionary->lookup({U"ちょうき", 0}).empty(); Sleep(10); }
-        check(seen, "AppContainer missed another writer's save");
-        const auto boost_end = GetTickCount64() + 3000;
-        while (!dictionary->rerank_boost(request.event.key) && GetTickCount64() < boost_end) Sleep(10);
-        check(dictionary->rerank_boost(request.event.key) && dictionary->rerank_boost(request.event.key)->gap == 4.0, "AppContainer lost rerank boost snapshot");
-        ++request.sequence; request.action = DictionaryAction::Rerank; request.event.rerank_gap = 0.0;
-        check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY", "container boost-only clear rejected");
-        const auto clear_end = GetTickCount64() + 3000;
-        while (dictionary->rerank_boost(request.event.key) && GetTickCount64() < clear_end) Sleep(10);
-        check(!dictionary->rerank_boost(request.event.key) && !dictionary->lookup(request.event.key).empty(), "container boost-only clear changed vocabulary");
+        auto second = request;
+        second.sequence = 2; second.event.key = {U"よみべつのかくにん"};
+        check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(second), GetTickCount64() + 1500, cancel.get()) == "OKAY", "save second reading");
+        const auto dictionary = container_runtime_dictionary();
+        {
+            bool permitted = true;
+            const ScopedLearningRead edit([&] { return permitted; });
+            check(!dictionary->lookup(request.event.key).empty(), "AppContainer missed another writer's save");
+            request.sequence = 3; request.action = DictionaryAction::Rerank; request.event.rerank_gap = 0.0;
+            check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY", "container boost-only clear rejected");
+            const auto boost = dictionary->rerank_boost(request.event.key);
+            check(boost && boost->gap == 4.0, "rerank repeated the conversion lookup within an edit");
+            permitted = false;
+            check(!dictionary->rerank_boost(request.event.key), "cached boost bypassed field permission");
+            permitted = true;
+            {
+                const ScopedLearningRead nested([] { return true; });
+                check(!dictionary->rerank_boost(request.event.key) && !dictionary->lookup(request.event.key).empty(),
+                    "nested edit missed the cleared boost or its saved vocabulary");
+            }
+            Sleep(100); // The first query's 75 ms budget is exhausted.
+            check(dictionary->lookup(second.event.key).empty(), "a second reading received a fresh wait budget");
+            check(dictionary->rerank_boost(request.event.key).has_value(), "nested edit lost the outer projection");
+        }
+        const ScopedLearningRead next_edit([] { return true; });
+        check(!dictionary->lookup(second.event.key).empty(), "next edit did not receive a fresh wait budget");
     }
     {
         Session session; session.type("/99"); session.key(VK_SPACE); session.key(VK_SPACE); session.key(VK_SPACE);

@@ -15,6 +15,10 @@ public:
     ScopedLearningRead& operator=(const ScopedLearningRead&) = delete;
     static bool allowed() noexcept;
 private:
+    friend class LearningDictionary;
+    struct Projection;
+    std::unique_ptr<Projection> projection_;
+    std::uint64_t deadline_ = 0;
     std::function<bool()> check_;
     ScopedLearningRead* previous_;
 };
