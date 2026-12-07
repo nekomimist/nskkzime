@@ -34,23 +34,60 @@ std::wstring hex(const Digest &bytes) {
     }
     return text;
 }
-std::string read_bytes(const std::filesystem::path &path, std::size_t maximum) {
-    NativeHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                                  OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
-    need(file.valid() && GetFileType(file.get()) == FILE_TYPE_DISK, "cannot open dictionary/cache file");
-    LARGE_INTEGER size{};
-    need(GetFileSizeEx(file.get(), &size) && size.QuadPart >= 0 && static_cast<ULONGLONG>(size.QuadPart) <= maximum,
-         "dictionary/cache file exceeds limit");
-    std::string bytes(static_cast<std::size_t>(size.QuadPart), '\0');
+struct DiskFile {
+    NativeHandle handle;
+    std::size_t size;
+    const char* view = nullptr;
+    DiskFile(const std::filesystem::path& path, std::size_t maximum)
+        : handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                             OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr)) {
+        need(handle.valid() && GetFileType(handle.get()) == FILE_TYPE_DISK, "cannot open dictionary/cache file");
+        LARGE_INTEGER length{};
+        need(GetFileSizeEx(handle.get(), &length) && length.QuadPart >= 0 && static_cast<ULONGLONG>(length.QuadPart) <= maximum,
+             "dictionary/cache file exceeds limit");
+        size = static_cast<std::size_t>(length.QuadPart);
+    }
+    ~DiskFile() { if (view) UnmapViewOfFile(view); }
+};
+std::string read_bytes(const DiskFile& file) {
+    std::string bytes(file.size, '\0');
     for (std::size_t offset = 0; offset < bytes.size();) {
         DWORD done = 0;
         const auto amount = static_cast<DWORD>((std::min)(bytes.size() - offset, std::size_t{1024 * 1024}));
-        need(ReadFile(file.get(), bytes.data() + offset, amount, &done, nullptr) && done,
+        need(ReadFile(file.handle.get(), bytes.data() + offset, amount, &done, nullptr) && done,
              "dictionary/cache file read failed");
         offset += done;
     }
     return bytes;
 }
+#ifdef _MSC_VER
+bool on_fixed_volume(HANDLE file) {
+    // Identify the volume of the opened file, including through junctions.
+    const auto flags = FILE_NAME_OPENED | VOLUME_NAME_GUID;
+    const auto length = GetFinalPathNameByHandleW(file, nullptr, 0, flags);
+    if (!length || length > 32768) return false;
+    std::wstring path(length, L'\0');
+    const auto used = GetFinalPathNameByHandleW(file, path.data(), length, flags);
+    if (!used || used >= length || !path.starts_with(L"\\\\?\\Volume{")) return false;
+    const auto end = path.find(L"}\\");
+    if (end == path.npos) return false;
+    path.resize(end + 2);
+    return GetDriveTypeW(path.c_str()) == DRIVE_FIXED;
+}
+int page_error(EXCEPTION_POINTERS* exception, const void* source, std::size_t size) noexcept {
+    const auto& record = *exception->ExceptionRecord;
+    if (record.ExceptionCode == EXCEPTION_IN_PAGE_ERROR && record.NumberParameters >= 3 && record.ExceptionInformation[0] == 0) {
+        const auto address = record.ExceptionInformation[1], start = reinterpret_cast<ULONG_PTR>(source);
+        if (address >= start && address - start < size) return EXCEPTION_EXECUTE_HANDLER;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+bool copy_mapped_bytes(void* destination, const void* source, std::size_t size) noexcept {
+    // Catch only a paging failure on this read, before it enters C++ code.
+    __try { std::memcpy(destination, source, size); return true; }
+    __except (page_error(GetExceptionInformation(), source, size)) { return false; }
+}
+#endif
 struct BuildLock {
     NativeHandle file;
     OVERLAPPED position{};
@@ -74,17 +111,51 @@ struct BuildLock {
             UnlockFileEx(file.get(), 0, 1, 0, &position);
     }
 };
-std::size_t payload_size(std::string_view image, const Digest &source) {
-    need(image.size() >= envelope && image.substr(0, 8) == "NSKKCF01" &&
-             !std::memcmp(image.data() + 8, source.data(), 32),
+Digest payload_digest(DictionaryImageView payload) {
+    struct HashHandle {
+        BCRYPT_HASH_HANDLE handle = nullptr;
+        ~HashHandle() { if (handle) BCryptDestroyHash(handle); }
+    } hash;
+    need(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash.handle, nullptr, 0, nullptr, 0, 0) >= 0, "cache hash failed");
+    std::array<unsigned char, 32768> buffer;
+    for (std::size_t offset = 0; offset < payload.size();) {
+        const auto count = (std::min)(payload.size() - offset, buffer.size());
+        payload.read(offset, buffer.data(), count);
+        need(BCryptHashData(hash.handle, buffer.data(), static_cast<ULONG>(count), 0) >= 0, "cache hash failed");
+        offset += count;
+    }
+    Digest result{};
+    need(BCryptFinishHash(hash.handle, result.data(), static_cast<ULONG>(result.size()), 0) >= 0, "cache hash failed");
+    return result;
+}
+auto checked_image(DictionaryImageView image, const Digest& source, std::shared_ptr<const void> owner) {
+    std::array<unsigned char, envelope> header;
+    image.read(0, header.data(), header.size());
+    need(!std::memcmp(header.data(), "NSKKCF01", 8) && !std::memcmp(header.data() + 8, source.data(), 32),
          "cache identity mismatch");
     std::uint64_t length = 0;
     for (unsigned i = 0; i < 8; ++i)
-        length |= static_cast<std::uint64_t>(static_cast<unsigned char>(image[72 + i])) << (i * 8);
-    need(length <= compiled_dictionary_limit && length <= image.size() - envelope, "cache length mismatch");
-    const auto digest = hash(image.substr(envelope, static_cast<std::size_t>(length)));
-    need(!std::memcmp(image.data() + 40, digest.data(), 32), "cache checksum mismatch");
-    return static_cast<std::size_t>(length);
+        length |= static_cast<std::uint64_t>(header[72 + i]) << (i * 8);
+    const auto payload = image.substr(envelope);
+    need(length <= compiled_dictionary_limit && length == payload.size(), "cache length mismatch");
+    const auto digest = payload_digest(payload);
+    need(!std::memcmp(header.data() + 40, digest.data(), 32), "cache checksum mismatch");
+    return std::make_shared<CompiledDictionary>(payload, std::move(owner));
+}
+auto open_image(const std::filesystem::path& path, const Digest& digest) {
+    auto file = std::make_shared<DiskFile>(path, compiled_dictionary_limit + envelope);
+#ifdef _MSC_VER
+    if (file->size && on_fixed_volume(file->handle.get())) {
+        NativeHandle section(CreateFileMappingW(file->handle.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
+        if (section.valid())
+            file->view = static_cast<const char*>(MapViewOfFile(section.get(), FILE_MAP_READ, 0, 0, 0));
+        // The dictionary retains the deny-write handle as well as the unnamed view.
+        if (file->view)
+            return checked_image(DictionaryImageView({file->view, file->size}, copy_mapped_bytes), digest, file);
+    }
+#endif
+    auto bytes = std::make_shared<const std::string>(read_bytes(*file));
+    return checked_image(DictionaryImageView(*bytes), digest, bytes);
 }
 bool owned_file(std::wstring_view name) {
     return name.size() == 73 && name[64] == L'-' && name[65] >= L'0' && name[65] <= L'2' &&
@@ -126,7 +197,7 @@ void prune(const std::filesystem::path &root, const std::filesystem::path &keep)
 } // namespace
 CachedDictionary load_cached_dictionary(const std::filesystem::path &source, const std::filesystem::path &root,
                                         DictionaryEncoding encoding) {
-    const auto bytes = read_bytes(source, source_limit);
+    const auto bytes = read_bytes(DiskFile(source, source_limit));
     std::shared_ptr<const SkkDictionary> parsed;
     std::exception_ptr parse_error;
     auto parse = [&] {
@@ -152,31 +223,23 @@ CachedDictionary load_cached_dictionary(const std::filesystem::path &source, con
         std::filesystem::create_directories(root);
         destination = root / (hex(digest) + L"-" + std::to_wstring(static_cast<unsigned>(encoding)) + L"-v1.bin");
         BuildLock lock(root);
-        // Own the bytes before validation, so other processes cannot change
-        // offsets or candidate data while the IME uses this dictionary.
-        auto open_image = [&](const std::shared_ptr<const std::string>& image) {
-            const auto size = payload_size(*image, digest);
-            need(image->size() == envelope + size, "trailing cache data");
-            return std::make_shared<CompiledDictionary>(std::string_view(*image).substr(envelope), image);
-        };
         try {
-            const auto disk = std::make_shared<const std::string>(read_bytes(destination, compiled_dictionary_limit + envelope));
-            const auto dictionary = open_image(disk);
+            const auto dictionary = open_image(destination, digest);
             return {dictionary, dictionary->report(), DictionaryCacheUse::Disk, destination};
         } catch (...) { /* Discard the invalid image before rebuilding. */ }
-        auto image = std::make_shared<std::string>(envelope, '\0');
         {
+            std::string image(envelope, '\0');
             const auto packed = CompiledDictionary::compile(*parse());
             const auto checksum = hash(packed);
-            image->replace(0, 8, "NSKKCF01");
-            std::memcpy(image->data() + 8, digest.data(), 32);
-            std::memcpy(image->data() + 40, checksum.data(), 32);
+            image.replace(0, 8, "NSKKCF01");
+            std::memcpy(image.data() + 8, digest.data(), 32);
+            std::memcpy(image.data() + 40, checksum.data(), 32);
             for (unsigned i = 0; i < 8; ++i)
-                (*image)[72 + i] = static_cast<char>((static_cast<std::uint64_t>(packed.size()) >> (i * 8)) & 0xff);
-            *image += packed;
+                image[72 + i] = static_cast<char>((static_cast<std::uint64_t>(packed.size()) >> (i * 8)) & 0xff);
+            image += packed;
+            write_file_atomic(destination, image, true, compiled_dictionary_limit + envelope);
         }
-        const auto dictionary = open_image(image);
-        write_file_atomic(destination, *image, true, compiled_dictionary_limit + envelope);
+        const auto dictionary = open_image(destination, digest);
         prune(root, destination);
         return {dictionary, dictionary->report(), DictionaryCacheUse::Created, destination};
     } catch (...) {

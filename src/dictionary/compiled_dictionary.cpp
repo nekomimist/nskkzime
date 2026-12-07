@@ -1,5 +1,7 @@
 #include "nskkzime/compiled_dictionary.h"
 #include <algorithm>
+#include <bit>
+#include <cstring>
 #include <set>
 #include <stdexcept>
 namespace nskkzime {
@@ -23,15 +25,31 @@ void put(std::string &bytes, std::size_t offset, std::size_t value) {
 void room(std::size_t existing, std::size_t extra) {
     need(existing <= compiled_dictionary_limit && extra <= compiled_dictionary_limit - existing);
 }
+struct ImageReadFailure : std::runtime_error {
+    ImageReadFailure() : std::runtime_error("dictionary image read failed") {}
+};
 } // namespace
+void DictionaryImageView::read(std::size_t offset, void* destination, std::size_t count) const {
+    need(offset <= size() && count <= size() - offset);
+    if (!count) return;
+    const auto* source = bytes_.data() + offset;
+    if (!copy_) std::memcpy(destination, source, count);
+    else if (!copy_(destination, source, count)) throw ImageReadFailure();
+}
 std::uint32_t CompiledDictionary::word(std::size_t offset) const {
-    need(offset <= bytes_.size() && bytes_.size() - offset >= 4);
+    unsigned char bytes[4];
+    bytes_.read(offset, bytes, sizeof(bytes));
     std::uint32_t value = 0;
     for (unsigned i = 0; i < 4; ++i)
-        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes_[offset + i])) << (i * 8);
+        value |= static_cast<std::uint32_t>(bytes[i]) << (i * 8);
     return value;
 }
 std::u32string CompiledDictionary::text(std::size_t offset, std::size_t length) const {
+    if constexpr (std::endian::native == std::endian::little && sizeof(char32_t) == 4) {
+        std::u32string result(length, U'\0');
+        bytes_.read(offset, result.data(), length * 4);
+        return result;
+    }
     std::u32string result;
     result.reserve(length);
     for (std::size_t i = 0; i < length; ++i)
@@ -46,10 +64,12 @@ int CompiledDictionary::compare(std::size_t offset, std::size_t length, std::u32
     }
     return length == value.size() ? 0 : length < value.size() ? -1 : 1;
 }
-CompiledDictionary::CompiledDictionary(std::string_view bytes, std::shared_ptr<const void> owner)
+CompiledDictionary::CompiledDictionary(DictionaryImageView bytes, std::shared_ptr<const void> owner)
     : owner_(std::move(owner)), bytes_(bytes) {
-    need(owner_ && bytes.size() >= header && bytes.size() <= compiled_dictionary_limit &&
-         bytes.substr(0, 8) == "NSKKDC01" && word(8) == bytes.size());
+    need(owner_ && bytes.size() >= header && bytes.size() <= compiled_dictionary_limit);
+    char magic[8];
+    bytes.read(0, magic, sizeof(magic));
+    need(std::string_view(magic, sizeof(magic)) == "NSKKDC01" && word(8) == bytes.size());
     scopes_ = word(12);
     candidates_ = word(16);
     const auto diagnostics = word(20);
@@ -120,10 +140,11 @@ CompiledDictionary::CompiledDictionary(std::string_view bytes, std::shared_ptr<c
     for (std::size_t i = 0; i < diagnostics; ++i) {
         const auto offset = word(diagnostic_offset + i * 8), length = word(diagnostic_offset + i * 8 + 4);
         need(offset >= strings_ && offset <= bytes.size() && length <= 1024 && length <= bytes.size() - offset);
-        const auto value = bytes.substr(offset, length);
+        std::string value(length, '\0');
+        bytes.read(offset, value.data(), length);
         const auto decoded = from_utf8(value);
         need(std::all_of(decoded.begin(), decoded.end(), [](char32_t ch) { return ch >= 0x20 && ch != 0x7f; }));
-        report_.diagnostics.emplace_back(value);
+        report_.diagnostics.push_back(std::move(value));
     }
 }
 std::string CompiledDictionary::compile(const SkkDictionary &source) {
@@ -202,7 +223,7 @@ std::size_t CompiledDictionary::find(const LookupKey &key, std::u32string_view o
     }
     return low < scopes_ && !order(low) ? low : scopes_;
 }
-std::vector<Candidate> CompiledDictionary::lookup(const LookupKey &key, std::u32string_view okuri) const {
+std::vector<Candidate> CompiledDictionary::lookup(const LookupKey &key, std::u32string_view okuri) const try {
     std::vector<Candidate> result;
     std::set<std::u32string> known;
     auto append = [&](std::size_t scope) {
@@ -223,5 +244,8 @@ std::vector<Candidate> CompiledDictionary::lookup(const LookupKey &key, std::u32
         append(find(key, okuri));
     append(find(key, {}));
     return result;
+} catch (const ImageReadFailure&) {
+    // Discard a partial lookup. Other dictionaries and kana input remain usable.
+    return {};
 }
 } // namespace nskkzime

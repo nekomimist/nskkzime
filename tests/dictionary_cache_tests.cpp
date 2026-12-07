@@ -170,6 +170,35 @@ int wmain(int argc, wchar_t **argv) {
                        b != static_cast<int>(DictionaryCacheUse::Fallback),
                    "concurrent cache fell back");
          }},
+#ifdef _MSC_VER
+        {"cold-and-warm-mappings-deny-writers-until-last-reader", [&] {
+             const auto root = files.directory(L"deny-write");
+             if (GetDriveTypeW(root.root_path().c_str()) != DRIVE_FIXED) return;
+             std::filesystem::path artifact;
+             const auto open_writer = [&] {
+                 return NativeHandle(CreateFileW(artifact.c_str(), GENERIC_READ | GENERIC_WRITE,
+                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr));
+             };
+             {
+                 auto first = load_cached_dictionary(source, root);
+                 artifact = first.file;
+                 check(first.use == DictionaryCacheUse::Created && !open_writer().valid() &&
+                       GetLastError() == ERROR_SHARING_VIOLATION, "builder did not retain a deny-write file handle");
+                 const auto next = load_cached_dictionary(source, root);
+                 first.dictionary.reset();
+                 check(next.use == DictionaryCacheUse::Disk && !open_writer().valid() &&
+                       GetLastError() == ERROR_SHARING_VIOLATION, "reader did not retain its own deny-write handle");
+             }
+             auto writer = open_writer();
+             check(writer.valid(), "cache handle survived its last dictionary");
+             NativeHandle writable_section(CreateFileMappingW(writer.get(), nullptr, PAGE_READWRITE, 0, 0, nullptr));
+             check(writable_section.valid(), "cannot prepare writable section");
+             writer = NativeHandle{};
+             const auto next = load_cached_dictionary(source, root);
+             check(next.use != DictionaryCacheUse::Disk, "accepted an image already mapped for writing");
+             check_word(next);
+         }},
+#endif
         {"content-change-preserves-live-old-snapshot",
          [&] {
              const auto root = files.directory(L"changed");
@@ -195,7 +224,7 @@ int wmain(int argc, wchar_t **argv) {
                  const auto value = load_cached_dictionary(file, root);
                  artifact = value.file;
                  write_file_atomic(artifact, "damaged");
-                 check_word(value); // A live lookup owns its validated bytes.
+                 check_word(value); // The old view survives replacement of the published name.
              }
              {
                  const auto rebuilt = load_cached_dictionary(file, root);

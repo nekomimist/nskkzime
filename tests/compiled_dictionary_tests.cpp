@@ -1,4 +1,5 @@
 #include "nskkzime/compiled_dictionary.h"
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -110,6 +111,29 @@ int main() {
              duplicate.replace(48 + 32, 32, image.substr(48, 32));
              rejects([&] { open(duplicate); });
              rejects([&] { CompiledDictionary dictionary(image, {}); });
+         }},
+        {"image-read-failure-during-validation-lookup-and-export", [&] {
+             auto owner = std::make_shared<const std::string>(image);
+             static const char* unreadable = nullptr;
+             const DictionaryImageView view(*owner, [](void* out, const void* address, std::size_t count) noexcept {
+                 const auto first = static_cast<const char*>(address);
+                 if (unreadable && first <= unreadable && unreadable < first + count) return false;
+                 std::memcpy(out, first, count);
+                 return true;
+             });
+             const CompiledDictionary dictionary(view, owner);
+             // Fail while fetching the last candidate, after earlier results exist.
+             // Locate カナ in the little-endian UTF-32 payload.
+             const auto offset = owner->find(std::string_view("\xab\x30\x00\x00\xca\x30\x00\x00", 8));
+             check(offset != owner->npos, "missing candidate in fixture");
+             unreadable = owner->data() + offset;
+             rejects([&] { CompiledDictionary broken(view, owner); });
+             check(dictionary.lookup({U"かな"}).empty(), "partial candidates survived an unreadable page");
+             same(source->lookup({U"よし"}), dictionary.lookup({U"よし"}));
+             std::string exported(view.size(), '\0');
+             rejects([&] { dictionary.image().read(0, exported.data(), exported.size()); });
+             unreadable = nullptr;
+             same(source->lookup({U"かな"}), dictionary.lookup({U"かな"}));
          }},
         {"bounded-mutation-fuzz",
          [&] {
