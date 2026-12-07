@@ -389,6 +389,38 @@ void composition_failure_tests(ITfTextInputProcessorEx* service, ITfKeyEventSink
     succeeded(service->ActivateEx(host.Get(), 1, 0), "composition failure-test activate failed"); wait_for_dictionary();
     auto fresh = [] { ComPtr<test_host::Context> value; value.Attach(new test_host::Context); return value; };
     {
+        auto context = fresh();
+        context->after_start_composition = [&] { context->composition->terminate(); };
+        check(!key(keys, context.Get(), 'K', true), "termination during start consumed a key");
+        check(context->doc->text.empty() && !context->edits && !context->layout, "terminated start kept text or sinks");
+        type(keys, context.Get(), "a");
+        check(context->doc->text == L"あ", "terminated start kept the reading");
+    }
+    for (const bool start_new : {false, true}) {
+        auto first = fresh(), second = fresh();
+        first->after_start_composition = [&] {
+            host->events->OnSetFocus(second->document_manager.Get(), first->document_manager.Get());
+            if (start_new) type(keys, second.Get(), "H");
+        };
+        check(!key(keys, first.Get(), 'K', true), "superseded startup consumed a key");
+        check(first->doc->text.empty() && first->composition->ended && !first->edits && !first->layout,
+              "superseded startup retained a composition or a sink");
+        if (start_new) {
+            check(second->edits && second->layout && !second->composition->ended, "rollback detached the new host");
+            type(keys, second.Get(), "u"); check(second->doc->text == L"ふ", "rollback replaced the new reading");
+            key(keys, second.Get(), VK_RETURN);
+        }
+    }
+    {
+        auto context = fresh(), unrelated = fresh();
+        context->after_start_composition = [&] {
+            host->events->OnPopContext(unrelated.Get());
+            host->events->OnSetFocus(context->document_manager.Get(), nullptr);
+        };
+        type(keys, context.Get(), "Ka"); check(context->doc->text == L"か", "unchanged focus interrupted startup");
+        key(keys, context.Get(), VK_RETURN);
+    }
+    {
         auto context = fresh(); context->doc->reject_write = true;
         check(!key(keys, context.Get(), 'K', true), "failed first composition write consumed a key");
         check(context->doc->text.empty() && context->composition && context->composition->ended && !context->edits && !context->layout,

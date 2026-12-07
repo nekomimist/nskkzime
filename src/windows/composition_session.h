@@ -36,6 +36,8 @@ public:
     DWORD edit_sink_cookie = TF_INVALID_COOKIE, layout_sink_cookie = TF_INVALID_COOKIE;
     bool ending = false, reading_context = false;
     std::uint64_t session = 0;
+    ITfContext* starting_context() const noexcept { return starting_context_; }
+    void cancel_start() noexcept { starting_context_ = nullptr; }
     InputCheckpoint checkpoint(std::uint64_t revision) const { return {context, composition, session, revision}; }
     bool valid(TfEditCookie, const InputCheckpoint&) const;
     void release_context() noexcept;
@@ -45,6 +47,8 @@ public:
     HRESULT apply(ITfContext*, TfEditCookie, std::u32string_view committed, Engine& next,
         CompositionOwner&, const CompositionSinks&, TfGuidAtom input, TfGuidAtom converted);
 private:
+    // Borrowed while the synchronous StartComposition transaction is on the stack.
+    ITfContext* starting_context_ = nullptr;
     HRESULT start_composition(ITfContext*, TfEditCookie, CompositionOwner&, const CompositionSinks&,
         Microsoft::WRL::ComPtr<ITfRange>&);
 };

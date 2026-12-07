@@ -72,6 +72,12 @@ int wmain(int argc, wchar_t** argv) {
         until([&] { return read_user_dictionary(file).revision() == 1; });
         check(read_user_dictionary(file).lookup({U"かんじ"})[0].text == U"感じ", "wrong confirmed candidate saved");
         // Each successful commit below must preserve the one permitted event.
+        context.Attach(new test_host::Context);
+        type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
+        context->doc->after_write = [&] { context->input_scope = IS_PRIVATE; };
+        check(key(keys.Get(), context.Get(), '2') && context->input_scope == IS_PRIVATE,
+              "scope change during confirmation did not take effect");
+        context->doc->after_write = {};
         for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
             context.Attach(new test_host::Context); context->input_scope = scope;
             type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);

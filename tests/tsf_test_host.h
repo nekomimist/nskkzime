@@ -354,6 +354,7 @@ public:
     HRESULT async_session_error = S_OK;
     bool defer_optional_session = false;
     bool reject_composition = false;
+    std::function<void()> after_start_composition;
     bool reject_selection_read = false, interim_selection = false;
     TfActiveSelEnd selection_active_end = TF_AE_NONE;
     unsigned selection_writes = 0, selection_reads = 0;
@@ -438,7 +439,10 @@ public:
         composition.Attach(new Composition);
         composition->range = static_cast<Range*>(input);
         composition->sink = sink;
-        return composition.CopyTo(out);
+        const auto started = composition;
+        auto callback = std::move(after_start_composition);
+        if (callback) callback();
+        return started.CopyTo(out);
     }
     HRESULT STDMETHODCALLTYPE InsertTextAtSelection(TfEditCookie, DWORD, const WCHAR* text, LONG length, ITfRange** out) override {
         ComPtr<Range> range;

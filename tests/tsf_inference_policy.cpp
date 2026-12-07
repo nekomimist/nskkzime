@@ -114,6 +114,12 @@ int wmain(int argc,wchar_t** argv) {
         }
         empty=true;{Session s;s.start("Arigatougozaimasu");s.complete();check(s.context->doc->text==L"前元一後","empty long result lost dictionary");}empty=false;
         {Session s;const auto before=count.load();s.context->input_scope=IS_PRIVATE;s.start();s.wait();check(count==before&&s.context->doc->text==L"前回答後","private field scored");}
+        {Session s; const auto before = count.load();
+         s.type("Kaitou");
+         s.context->doc->after_write = [&] { s.context->input_scope = IS_PASSWORD; };
+         s.key(VK_SPACE); s.context->doc->after_write = {}; s.wait();
+         check(count == before && !s.host->ui && s.context->doc->text == L"前回答後",
+               "scope change during host edit submitted inference");}
         // Async scoring/generation changes the candidate, not the user's list counter.
         settings.candidates = {3, CandidateKeys::Asdfjkl}; save_settings(config, settings);
         {Session s; s.start(); check(!s.host->ui, "delayed list appeared before score"); s.complete();

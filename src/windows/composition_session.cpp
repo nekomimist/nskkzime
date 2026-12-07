@@ -2,9 +2,17 @@
 #include "tsf_edit.h"
 #include "display_attributes.h"
 #include "input_timing.h"
+#include <utility>
 
 namespace nskkzime::windows {
 using Microsoft::WRL::ComPtr;
+namespace {
+void unadvise_sinks(ITfSource* source, DWORD edit, DWORD layout) noexcept {
+    if (!source) return;
+    if (layout != TF_INVALID_COOKIE) source->UnadviseSink(layout);
+    if (edit != TF_INVALID_COOKIE) source->UnadviseSink(edit);
+}
+}
 HRESULT PendingComposition::finish(TfEditCookie cookie) noexcept {
     if (done) return S_OK;
     update_tsf_trace_context(context.Get(), composition.Get(), session);
@@ -30,17 +38,15 @@ bool CompositionSession::valid(TfEditCookie cookie, const InputCheckpoint& input
 }
 
 void CompositionSession::release_context() noexcept {
-    if (context && layout_sink_cookie != TF_INVALID_COOKIE) {
-        ComPtr<ITfSource> source;
-        if (SUCCEEDED(context.As(&source))) source->UnadviseSink(layout_sink_cookie);
-    }
-    layout_sink_cookie = TF_INVALID_COOKIE;
-    if (context && edit_sink_cookie != TF_INVALID_COOKIE) {
-        ComPtr<ITfSource> source;
-        if (SUCCEEDED(context.As(&source))) source->UnadviseSink(edit_sink_cookie);
-    }
-    edit_sink_cookie = TF_INVALID_COOKIE;
-    composition.Reset(); context.Reset(); origin.Reset(); expected_text.clear();
+    auto old_context = std::move(context);
+    auto old_composition = std::move(composition);
+    auto old_origin = std::move(origin);
+    const auto edit = std::exchange(edit_sink_cookie, TF_INVALID_COOKIE);
+    const auto layout = std::exchange(layout_sink_cookie, TF_INVALID_COOKIE);
+    expected_text.clear();
+    ComPtr<ITfSource> source;
+    if ((edit != TF_INVALID_COOKIE || layout != TF_INVALID_COOKIE) && old_context && SUCCEEDED(old_context.As(&source)))
+        unadvise_sinks(source.Get(), edit, layout);
 }
 
 void CompositionSession::end(TfEditCookie cookie) noexcept {
@@ -74,30 +80,52 @@ HRESULT insert_text(ITfContext* target, TfEditCookie cookie, std::wstring_view t
 }
 HRESULT CompositionSession::start_composition(ITfContext* target, TfEditCookie cookie, CompositionOwner& owner,
     const CompositionSinks& sinks, ComPtr<ITfRange>& range) {
-    TF_SELECTION selection{};
-    ULONG count = 0;
-    auto hr = target->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count);
-    trace_tsf(TsfEvent::SelectionCheck, FAILED(hr) || count != 1 || !selection.range ? TsfReason::SelectionUnavailable : TsfReason::None, hr, count);
-    range.Attach(selection.range);
-    if (FAILED(hr)) return hr;
-    if (count != 1 || !range) return E_FAIL;
-    ComPtr<ITfContextComposition> compositions;
-    hr = target->QueryInterface(IID_PPV_ARGS(&compositions));
-    if (FAILED(hr)) return hr;
+    const auto before = checkpoint(owner.composition_revision());
+    starting_context_ = target;
+    const auto current = [&] { return starting_context_ == target && before.matches(checkpoint(owner.composition_revision())); };
     ComPtr<ITfSource> source;
-    hr = target->QueryInterface(IID_PPV_ARGS(&source));
-    if (SUCCEEDED(hr)) hr = source->AdviseSink(IID_ITfTextEditSink, sinks.edit, &edit_sink_cookie);
-    trace_tsf(TsfEvent::AdviseEditSink, TsfReason::None, hr);
-    if (FAILED(hr)) return hr;
-    context = target;
-    // Layout notifications are optional: input still works if the host
-    // cannot supply positions, and the candidate UI then stays hidden.
-    source->AdviseSink(IID_ITfTextLayoutSink, sinks.layout, &layout_sink_cookie);
-    hr = compositions->StartComposition(cookie, range.Get(), sinks.composition, &composition);
+    ComPtr<ITfComposition> started;
+    DWORD edit = TF_INVALID_COOKIE, layout = TF_INVALID_COOKIE;
+    // Keep the new host objects private until every callback has returned.
+    const auto begin = [&]() -> HRESULT {
+        TF_SELECTION selection{};
+        ULONG count = 0;
+        auto hr = target->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &count);
+        trace_tsf(TsfEvent::SelectionCheck, FAILED(hr) || count != 1 || !selection.range ? TsfReason::SelectionUnavailable : TsfReason::None, hr, count);
+        range.Attach(selection.range);
+        if (FAILED(hr)) return hr;
+        if (!current() || count != 1 || !range) return E_UNEXPECTED;
+        ComPtr<ITfContextComposition> compositions;
+        hr = target->QueryInterface(IID_PPV_ARGS(&compositions));
+        if (FAILED(hr)) return hr;
+        hr = target->QueryInterface(IID_PPV_ARGS(&source));
+        if (FAILED(hr)) return hr;
+        if (!current() || !source || !compositions) return E_UNEXPECTED;
+        hr = source->AdviseSink(IID_ITfTextEditSink, sinks.edit, &edit);
+        trace_tsf(TsfEvent::AdviseEditSink, TsfReason::None, hr);
+        if (FAILED(hr)) return hr;
+        if (!current() || edit == TF_INVALID_COOKIE) return E_UNEXPECTED;
+        source->AdviseSink(IID_ITfTextLayoutSink, sinks.layout, &layout); // Optional.
+        if (!current()) return E_UNEXPECTED;
+        return compositions->StartComposition(cookie, range.Get(), sinks.composition, &started);
+    };
+    HRESULT hr;
+    try { hr = begin(); }
+    catch (const std::bad_alloc&) { hr = E_OUTOFMEMORY; }
+    catch (...) { hr = E_FAIL; }
+    const bool accept = hr == S_OK && started && current();
+    if (starting_context_ == target) starting_context_ = nullptr;
+    if (!accept) {
+        trace_tsf(TsfEvent::StartComposition, TsfReason::StartRejected, hr);
+        if (started && started.Get() != composition.Get()) started->EndComposition(cookie);
+        unadvise_sinks(source.Get(), edit, layout);
+        return FAILED(hr) ? hr : E_UNEXPECTED;
+    }
+    context = target; composition = std::move(started);
+    edit_sink_cookie = edit; layout_sink_cookie = layout;
     update_tsf_trace_context(context.Get(), composition.Get(), session);
-    trace_tsf(TsfEvent::StartComposition, FAILED(hr) || !composition ? TsfReason::StartRejected : TsfReason::None, hr);
-    if (FAILED(hr) || !composition) { owner.detach_composition(); return FAILED(hr) ? hr : E_FAIL; }
-    return hr;
+    trace_tsf(TsfEvent::StartComposition, TsfReason::None, hr);
+    return S_OK;
 }
 HRESULT CompositionSession::apply(ITfContext* target, TfEditCookie cookie, std::u32string_view committed, Engine& next,
     CompositionOwner& owner, const CompositionSinks& sinks, TfGuidAtom input, TfGuidAtom converted) {
