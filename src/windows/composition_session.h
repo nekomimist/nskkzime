@@ -40,14 +40,12 @@ public:
     bool valid(TfEditCookie, const InputCheckpoint&) const;
     void release_context() noexcept;
     void end(TfEditCookie) noexcept;
+    // S_FALSE means the text was applied but a host callback superseded this
+    // input. Consume the key and keep the newer engine state.
     HRESULT apply(ITfContext*, TfEditCookie, std::u32string_view committed, Engine& next,
         CompositionOwner&, const CompositionSinks&, TfGuidAtom input, TfGuidAtom converted);
 private:
     HRESULT start_composition(ITfContext*, TfEditCookie, CompositionOwner&, const CompositionSinks&,
         Microsoft::WRL::ComPtr<ITfRange>&);
-    HRESULT write_text(TfEditCookie, ITfRange*, std::wstring_view, bool created, CompositionOwner&);
-    HRESULT update_composition_range(TfEditCookie, ITfRange*, std::u32string_view committed,
-        bool needs_composition, CompositionOwner&);
-    void update_display_attribute(ITfContext*, TfEditCookie, TfGuidAtom);
 };
 } // namespace nskkzime::windows

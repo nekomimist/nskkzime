@@ -103,6 +103,7 @@ struct Document {
     unsigned reads = 0;
     unsigned writes = 0;
     std::function<void()> read_query;
+    std::function<void()> after_write;
     ULONG read_limit = MAXDWORD;
     std::vector<Range*> ranges;
     void replace(LONG begin, LONG finish, std::wstring_view value);
@@ -126,6 +127,7 @@ public:
         const auto begin = start;
         doc->replace(start, end, std::wstring_view(text, static_cast<std::size_t>(length)));
         start = begin; end = start + length;
+        if (doc->after_write) doc->after_write();
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Clone(ITfRange** out) override { *out = new Range(doc, start, end); return S_OK; }

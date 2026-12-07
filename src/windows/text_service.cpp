@@ -389,12 +389,14 @@ public:
         TsfDiagnosticScope diagnostic(diagnostics_, TsfEvent::HostTerminated, diagnostic_state());
         trace_tsf(TsfEvent::HostTerminated, TsfReason::HostTermination, S_OK, diagnostics_ ? diagnostics_->identity(composition) : 0);
         if (composition_state_.composition.Get() != composition || composition_state_.ending) return S_OK;
+        const auto checkpoint = input_checkpoint();
         try {
             ComPtr<ITfRange> range;
-            if (SUCCEEDED(composition->GetRange(&range))) {
-                clear_display_attribute(composition_state_.context.Get(), cookie, range.Get());
+            if (SUCCEEDED(composition->GetRange(&range)) && range && input_unchanged(checkpoint)) {
+                clear_display_attribute(checkpoint.context.Get(), cookie, range.Get());
             }
         } catch (...) { /* Do not allow a C++ exception to cross the COM boundary. */ }
+        if (!input_unchanged(checkpoint)) return S_OK;
         detach_composition(); reset_engine(TsfReason::HostTermination);
         return S_OK;
     }
@@ -679,11 +681,14 @@ private:
                         self->candidates_.locate(pending.input.context.Get(), pending.input.composition.Get(), cookie, pending.input.session, true);
                         if (!self->input_unchanged(pending.input)) return S_OK;
                     }
-                    if (changed && FAILED(self->apply(pending.input.context.Get(),cookie,U"",next))) {
-                        set_inference_status(self.Get(),L"推論: 応答を反映できません。現在の入力を維持します");
-                        return S_OK;
+                    if (changed) {
+                        const auto status = self->apply(pending.input.context.Get(),cookie,U"",next);
+                        if (status != S_OK) {
+                            if (FAILED(status)) set_inference_status(self.Get(),L"推論: 応答を反映できません。現在の入力を維持します");
+                            return S_OK;
+                        }
+                        self->engine_ = std::move(next);
                     }
-                    if (changed) self->engine_ = std::move(next);
                     const auto accepted = self->input_checkpoint();
                     if (changed) self->refresh_candidates(cookie);
                     if (pending.input.same_composition(accepted) && pending.text.available &&
@@ -898,6 +903,7 @@ private:
         }
         const auto status = apply(target, cookie, result.committed, next);
         if (FAILED(status)) return status;
+        if (status == S_FALSE) { applied = true; return S_OK; }
         const bool mode_changed = engine_.mode() != next.mode();
         if (!inference.deadline || !inference.plan) cancel_inference();
         visibility.advance(key, result, next);
@@ -1111,7 +1117,9 @@ private:
         update_tsf_trace(diagnostic_state());
     }
     void end_composition(TfEditCookie cookie, TsfReason reason) noexcept override {
+        const auto checkpoint = input_checkpoint();
         composition_state_.end(cookie);
+        if (!input_unchanged(checkpoint)) return;
         detach_composition(); reset_engine(reason);
     }
     HRESULT apply(ITfContext* context, TfEditCookie cookie, std::u32string_view committed, Engine& next) {

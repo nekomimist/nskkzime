@@ -44,10 +44,12 @@ void CompositionSession::release_context() noexcept {
 }
 
 void CompositionSession::end(TfEditCookie cookie) noexcept {
-    if (composition) {
+    const auto current = composition;
+    if (current) {
         ComPtr<ITfRange> range;
-        if (SUCCEEDED(composition->GetRange(&range))) clear_display_attribute(context.Get(), cookie, range.Get());
-        ending = true; const auto hr = composition->EndComposition(cookie); ending = false;
+        if (SUCCEEDED(current->GetRange(&range)) && composition.Get() == current.Get()) clear_display_attribute(context.Get(), cookie, range.Get());
+        if (composition.Get() != current.Get()) return;
+        ending = true; const auto hr = current->EndComposition(cookie); ending = false;
         trace_tsf(TsfEvent::EndComposition, TsfReason::None, hr);
     }
 }
@@ -97,48 +99,6 @@ HRESULT CompositionSession::start_composition(ITfContext* target, TfEditCookie c
     if (FAILED(hr) || !composition) { owner.detach_composition(); return FAILED(hr) ? hr : E_FAIL; }
     return hr;
 }
-HRESULT CompositionSession::write_text(TfEditCookie cookie, ITfRange* range, std::wstring_view text,
-    bool created, CompositionOwner& owner) {
-    HRESULT hr;
-    {
-        const InputPhaseTiming write(InputTimingPhase::SetText);
-        hr = range->SetText(cookie, 0, text.data(), static_cast<LONG>(text.size()));
-        trace_tsf(TsfEvent::SetText, FAILED(hr) ? TsfReason::TextWriteFailed : TsfReason::None, hr, text.size());
-    }
-    if (FAILED(hr) && created) {
-        ending = true; const auto end_status = composition->EndComposition(cookie); ending = false;
-        trace_tsf(TsfEvent::EndComposition, TsfReason::TextWriteFailed, end_status);
-        owner.detach_composition();
-    }
-    return hr;
-}
-HRESULT CompositionSession::update_composition_range(TfEditCookie cookie, ITfRange* range, std::u32string_view committed,
-    bool needs_composition, CompositionOwner& owner) {
-    if (!needs_composition) {
-        ending = true;
-        const auto hr = composition->EndComposition(cookie);
-        trace_tsf(TsfEvent::EndComposition, TsfReason::Commit, hr);
-        ending = false;
-        if (SUCCEEDED(hr)) owner.detach_composition();
-        return hr;
-    }
-    if (committed.empty()) return S_OK;
-    ComPtr<ITfRange> start;
-    auto hr = range->Clone(&start);
-    if (FAILED(hr)) return hr;
-    LONG shifted = 0;
-    const auto length = static_cast<LONG>(utf16(committed).size());
-    hr = start->ShiftStart(cookie, length, &shifted, nullptr);
-    if (SUCCEEDED(hr) && shifted != length) hr = E_FAIL;
-    if (SUCCEEDED(hr)) hr = composition->ShiftStart(cookie, start.Get());
-    trace_tsf(TsfEvent::ShiftRange, FAILED(hr) ? TsfReason::RangeShiftFailed : TsfReason::None, hr, shifted, length);
-    return hr;
-}
-void CompositionSession::update_display_attribute(ITfContext* target, TfEditCookie cookie, TfGuidAtom attribute) {
-    if (!composition) return;
-    ComPtr<ITfRange> composing;
-    if (SUCCEEDED(composition->GetRange(&composing))) set_display_attribute(target, cookie, composing.Get(), attribute);
-}
 HRESULT CompositionSession::apply(ITfContext* target, TfEditCookie cookie, std::u32string_view committed, Engine& next,
     CompositionOwner& owner, const CompositionSinks& sinks, TfGuidAtom input, TfGuidAtom converted) {
     const InputPhaseTiming timing(InputTimingPhase::TextEdit);
@@ -148,45 +108,83 @@ HRESULT CompositionSession::apply(ITfContext* target, TfEditCookie cookie, std::
     const bool needs_composition = next.stage() != Stage::Direct || !preedit.empty();
     auto expected = utf16(preedit);
     const auto text = utf16(std::u32string(committed) + std::u32string(preedit));
-    if (!composition && !needs_composition) return insert_text(target, cookie, text);
+    auto current = checkpoint(owner.composition_revision());
+    const auto still_current = [&] { return current.matches(checkpoint(owner.composition_revision())); };
+    if (!composition && !needs_composition) {
+        const auto hr = insert_text(target, cookie, text);
+        return SUCCEEDED(hr) && !still_current() ? S_FALSE : hr;
+    }
     ComPtr<ITfRange> range;
     bool created = false;
     HRESULT hr;
     if (composition) {
-        hr = composition->GetRange(&range);
+        hr = current.composition->GetRange(&range);
         if (FAILED(hr)) trace_tsf(TsfEvent::CompositionCheck, TsfReason::MissingRange, hr);
     } else {
         hr = start_composition(target, cookie, owner, sinks, range);
         created = SUCCEEDED(hr);
+        current = checkpoint(owner.composition_revision());
     }
     if (FAILED(hr)) return hr;
     // Confirming the displayed candidate or editing only the registration
     // popup often leaves the document unchanged. Avoid another host text
     // mutation (layout/accessibility/undo), but still finish/shift the
     // composition and update its attributes and selection below.
-    const auto current = composition;
-    const auto revision = owner.composition_revision();
+    if (!range || !current.composition || !still_current() || current.context.Get() != target) return E_UNEXPECTED;
     const bool unchanged = !created && text == expected_text;
     if (unchanged && !range_matches(range.Get(), cookie, text)) return E_UNEXPECTED;
     // Reading the host range may reenter and end or replace the composition.
-    if (composition.Get() != current.Get() || context.Get() != target || owner.composition_revision() != revision) return E_UNEXPECTED;
+    if (!still_current()) return E_UNEXPECTED;
     if (!unchanged) {
-        hr = write_text(cookie, range.Get(), text, created, owner);
-        if (FAILED(hr)) return hr;
+        const InputPhaseTiming write(InputTimingPhase::SetText);
+        hr = range->SetText(cookie, 0, text.data(), static_cast<LONG>(text.size()));
+        trace_tsf(TsfEvent::SetText, FAILED(hr) ? TsfReason::TextWriteFailed : TsfReason::None, hr, text.size());
+        if (FAILED(hr)) {
+            if (created && still_current()) {
+                ending = true; const auto end_status = current.composition->EndComposition(cookie); ending = false;
+                trace_tsf(TsfEvent::EndComposition, TsfReason::TextWriteFailed, end_status);
+                if (still_current()) owner.detach_composition();
+            }
+            return hr;
+        }
+        if (!still_current()) return S_FALSE;
     }
     // The text is now applied or verified. Failures below abandon the
     // composition but must never replay the key or roll back its text.
     clear_display_attribute(target, cookie, range.Get());
-    const auto post_status = update_composition_range(cookie, range.Get(), committed, needs_composition, owner);
-    expected_text = std::move(expected);
-    if (SUCCEEDED(post_status)) update_display_attribute(target, cookie, next.stage() == Stage::Selecting ? converted : input);
+    if (!still_current()) return S_FALSE;
+    HRESULT post_status = S_OK;
+    if (!needs_composition) {
+        ending = true; post_status = current.composition->EndComposition(cookie); ending = false;
+        trace_tsf(TsfEvent::EndComposition, TsfReason::Commit, post_status);
+    } else if (!committed.empty()) {
+        ComPtr<ITfRange> start;
+        post_status = range->Clone(&start);
+        if (!still_current()) return S_FALSE;
+        LONG shifted = 0;
+        const auto length = static_cast<LONG>(utf16(committed).size());
+        if (SUCCEEDED(post_status) && start) post_status = start->ShiftStart(cookie, length, &shifted, nullptr);
+        if (SUCCEEDED(post_status) && shifted != length) post_status = E_FAIL;
+        if (!still_current()) return S_FALSE;
+        if (SUCCEEDED(post_status)) post_status = current.composition->ShiftStart(cookie, start.Get());
+        trace_tsf(TsfEvent::ShiftRange, FAILED(post_status) ? TsfReason::RangeShiftFailed : TsfReason::None, post_status, shifted, length);
+    }
+    if (!still_current()) return S_FALSE;
+    if (needs_composition) {
+        expected_text = std::move(expected);
+        ComPtr<ITfRange> composing;
+        if (SUCCEEDED(post_status) && SUCCEEDED(current.composition->GetRange(&composing)) && composing && still_current())
+            set_display_attribute(target, cookie, composing.Get(), next.stage() == Stage::Selecting ? converted : input);
+        if (!still_current()) return S_FALSE;
+    }
     const auto caret_status = select_end(target, cookie, range.Get());
+    if (!still_current()) return S_FALSE;
     if (FAILED(post_status) || FAILED(caret_status)) {
         // Preserve the text as plain text and abandon this composition if the
         // host cannot maintain its range. Never overwrite committed text on
         // the next key, and never replay a key whose SetText already succeeded.
         owner.end_composition(cookie, FAILED(post_status) ? TsfReason::RangeShiftFailed : TsfReason::SelectionWriteFailed); next.reset();
-    }
+    } else if (!needs_composition) owner.detach_composition();
     return S_OK;
 }
 } // namespace nskkzime::windows

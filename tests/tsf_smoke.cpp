@@ -493,6 +493,15 @@ void selection_tests(ITfTextInputProcessorEx* service, ITfKeyEventSink* keys) {
         check(context->doc->text == (reenter ? L"かあ" : L"改あ"), "comparison invalidation leaked old reading into next input");
     }
     {
+        auto context = fresh(); type(keys, context.Get(), "Kanji");
+        context->doc->after_write = [&] { context->composition->terminate(); };
+        check(key(keys, context.Get(), VK_SPACE), "host accepted text but key was passed through");
+        context->doc->after_write = {};
+        check(context->doc->text == L"漢字" && !host->ui, "terminated composition adopted stale candidates");
+        type(keys, context.Get(), "a");
+        check(context->doc->text == L"漢字あ", "next key reused the terminated composition");
+    }
+    {
         auto context = fresh(); type(keys, context.Get(), "aKa"); key(keys, context.Get(), VK_RETURN);
         check(context->doc->text == L"あか" && context->doc->caret == 2 && context->selection_writes == 0,
               "already-correct host selection was rewritten");
