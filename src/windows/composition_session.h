@@ -34,20 +34,23 @@ public:
     Microsoft::WRL::ComPtr<ITfContext> context, origin;
     std::wstring expected_text;
     DWORD edit_sink_cookie = TF_INVALID_COOKIE, layout_sink_cookie = TF_INVALID_COOKIE;
-    bool ending = false, reading_context = false;
+    bool reading_context = false;
     std::uint64_t session = 0;
+    static bool is_ending(ITfComposition*) noexcept;
+    ITfContext* starting_context() const noexcept { return starting_context_; }
+    void cancel_start() noexcept { starting_context_ = nullptr; }
     InputCheckpoint checkpoint(std::uint64_t revision) const { return {context, composition, session, revision}; }
     bool valid(TfEditCookie, const InputCheckpoint&) const;
     void release_context() noexcept;
     void end(TfEditCookie) noexcept;
+    // S_FALSE means the text was applied but a host callback superseded this
+    // input. Consume the key and keep the newer engine state.
     HRESULT apply(ITfContext*, TfEditCookie, std::u32string_view committed, Engine& next,
         CompositionOwner&, const CompositionSinks&, TfGuidAtom input, TfGuidAtom converted);
 private:
+    // Borrowed while the synchronous StartComposition transaction is on the stack.
+    ITfContext* starting_context_ = nullptr;
     HRESULT start_composition(ITfContext*, TfEditCookie, CompositionOwner&, const CompositionSinks&,
         Microsoft::WRL::ComPtr<ITfRange>&);
-    HRESULT write_text(TfEditCookie, ITfRange*, std::wstring_view, bool created, CompositionOwner&);
-    HRESULT update_composition_range(TfEditCookie, ITfRange*, std::u32string_view committed,
-        bool needs_composition, CompositionOwner&);
-    void update_display_attribute(ITfContext*, TfEditCookie, TfGuidAtom);
 };
 } // namespace nskkzime::windows

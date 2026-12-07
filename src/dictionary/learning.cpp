@@ -181,6 +181,20 @@ std::vector<LearningEvent> UserDictionary::entries() const {
         for (const auto& candidate : candidates) result.push_back({key.lookup, key.okuri, candidate});
     return result;
 }
+UserDictionary UserDictionary::project(std::span<const LookupKey> keys, std::u32string_view okuri) const {
+    UserDictionary result;
+    for (const auto& key : keys) {
+        const auto copy_scope = [&](std::u32string_view suffix) {
+            const auto found = entries_.find({key, std::u32string(suffix)});
+            if (found != entries_.end()) result.entries_.insert(*found);
+        };
+        copy_scope({});
+        if (key.okuri && !okuri.empty()) copy_scope(okuri);
+        const auto boost = boosts_.find(key);
+        if (boost != boosts_.end()) result.boosts_.insert(*boost);
+    }
+    return result;
+}
 std::string UserDictionary::serialize() const {
     // Old readers must reject scopes they cannot interpret, rather than erase
     // or silently broaden them. Exact-only dictionaries remain version 1.

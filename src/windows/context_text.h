@@ -4,11 +4,14 @@
 #include <string>
 
 namespace nskkzime::windows {
-enum class InputPermission { Allowed, Restricted, Unknown };
-// Caller holds a TSF read lock. Mixed or missing scopes are Unknown.
+enum class InputPermission { Allowed, Private, Masked, Unsupported, Unavailable };
+inline bool permits_personalization(InputPermission permission) {
+    return permission == InputPermission::Allowed || permission == InputPermission::Unsupported;
+}
+// Caller holds a TSF read lock. Unsupported means the host explicitly lacks the property.
 InputPermission input_permission(ITfContext*, ITfRange*, TfEditCookie);
 struct SurroundingText {
-    InputPermission permission = InputPermission::Unknown;
+    InputPermission permission = InputPermission::Unavailable;
     bool available = false;
     bool contains_unknown_scope = false; // Never grants permission to persist text.
     std::u32string before, after;

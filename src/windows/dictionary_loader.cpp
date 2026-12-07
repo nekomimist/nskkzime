@@ -24,7 +24,6 @@ LoadedDictionaries load_dictionaries(const SettingsConfiguration& configuration,
             if (cache_root) {
                 auto cached = load_cached_dictionary(path,*cache_root); dictionary=std::move(cached.dictionary); report=std::move(cached.report);
                 switch (cached.use) {
-                case DictionaryCacheUse::Shared: cache_status=L" / 共有キャッシュ"; break;
                 case DictionaryCacheUse::Disk: cache_status=L" / 永続キャッシュ"; break;
                 case DictionaryCacheUse::Created: cache_status=L" / キャッシュ作成"; break;
                 case DictionaryCacheUse::Fallback: cache_status=L" / キャッシュ利用不可・通常読み込み"; break;

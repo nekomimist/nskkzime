@@ -32,11 +32,12 @@ public:
     const DictionaryReport& report() const { return report_; }
 private:
     struct Entry {
+        SkkCandidateBudget budget;
         std::vector<Candidate> candidates;
         std::map<std::u32string, std::vector<Candidate>, std::less<>> okuri;
     };
     static std::shared_ptr<SkkDictionary> parse_impl(std::u32string_view text);
-    static bool parse_candidates(std::u32string_view, const LookupKey&, Entry&, DictionaryReport&);
+    static bool parse_candidates(std::u32string_view, const LookupKey&, Entry&, DictionaryReport&, std::size_t& parsed_bytes);
     std::map<LookupKey, Entry> entries_;
     DictionaryReport report_;
 };

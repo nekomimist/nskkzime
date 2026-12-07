@@ -6,6 +6,7 @@
 #include "tsf_mode_host.h"
 #include "candidate_ui.h"
 #include "inference_client.h"
+#include "learning_client.h"
 #include <userenv.h>
 #include <aclapi.h>
 #include <algorithm>
@@ -464,8 +465,8 @@ int container_test(bool denied, bool real_model) {
         session.type("s"); check(session.context->doc->text == L"感じ", "ASDF shortcut"); session.wait(500);
     }
     {
-        // Reactivation only confirms the settings; another writer's save then
-        // arrives through the broker's wait, without polling.
+        // Reactivation only confirms the settings. A later lookup sees
+        // another writer's saved word without downloading its dictionary.
         std::shared_ptr<const ContainerConfiguration> first;
         { Session session; first = container_configuration(); }
         Session session; const auto config = container_configuration();
@@ -475,22 +476,38 @@ int container_test(bool denied, bool real_model) {
         request.event.rerank_gap = 4.0;
         check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY",
             "external container write");
-        const auto dictionary = container_runtime_dictionary(); const auto end = GetTickCount64() + 3000; bool seen = false;
-        while (!seen && GetTickCount64() < end) { seen = !dictionary->lookup({U"ちょうき", 0}).empty(); Sleep(10); }
-        check(seen, "AppContainer missed another writer's save");
-        const auto boost_end = GetTickCount64() + 3000;
-        while (!dictionary->rerank_boost(request.event.key) && GetTickCount64() < boost_end) Sleep(10);
-        check(dictionary->rerank_boost(request.event.key) && dictionary->rerank_boost(request.event.key)->gap == 4.0, "AppContainer lost rerank boost snapshot");
-        ++request.sequence; request.action = DictionaryAction::Rerank; request.event.rerank_gap = 0.0;
-        check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY", "container boost-only clear rejected");
-        const auto clear_end = GetTickCount64() + 3000;
-        while (dictionary->rerank_boost(request.event.key) && GetTickCount64() < clear_end) Sleep(10);
-        check(!dictionary->rerank_boost(request.event.key) && !dictionary->lookup(request.event.key).empty(), "container boost-only clear changed vocabulary");
+        auto second = request;
+        second.sequence = 2; second.event.key = {U"よみべつのかくにん"};
+        check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(second), GetTickCount64() + 1500, cancel.get()) == "OKAY", "save second reading");
+        const auto dictionary = container_runtime_dictionary();
+        {
+            bool permitted = true;
+            const ScopedLearningRead edit([&] { return permitted; });
+            check(!dictionary->lookup(request.event.key).empty(), "AppContainer missed another writer's save");
+            request.sequence = 3; request.action = DictionaryAction::Rerank; request.event.rerank_gap = 0.0;
+            check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY", "container boost-only clear rejected");
+            const auto boost = dictionary->rerank_boost(request.event.key);
+            check(boost && boost->gap == 4.0, "rerank repeated the conversion lookup within an edit");
+            permitted = false;
+            check(!dictionary->rerank_boost(request.event.key), "cached boost bypassed field permission");
+            permitted = true;
+            {
+                const ScopedLearningRead nested([] { return true; });
+                check(!dictionary->rerank_boost(request.event.key) && !dictionary->lookup(request.event.key).empty(),
+                    "nested edit missed the cleared boost or its saved vocabulary");
+            }
+            Sleep(100); // The first query's 75 ms budget is exhausted.
+            check(dictionary->lookup(second.event.key).empty(), "a second reading received a fresh wait budget");
+            check(dictionary->rerank_boost(request.event.key).has_value(), "nested edit lost the outer projection");
+        }
+        const ScopedLearningRead next_edit([] { return true; });
+        check(!dictionary->lookup(second.event.key).empty(), "next edit did not receive a fresh wait budget");
     }
     {
         Session session; session.type("/99"); session.key(VK_SPACE); session.key(VK_SPACE); session.key(VK_SPACE);
         check(session.context->doc->text == L"九九" && session.host->ui, "broker numeric candidates did not expand");
         session.type("d"); session.wait(500);
+        const ScopedLearningRead allow_lookup([] { return true; });
         check(container_runtime_dictionary()->lookup({U"#"})[0].text == U"#2", "broker saved expanded numeric spelling");
     }
     {
@@ -514,6 +531,18 @@ int container_test(bool denied, bool real_model) {
         Session session; session.context->input_scope = IS_PASSWORD; session.type("Himitsu"); session.key(VK_SPACE); session.wait();
         check(session.context->queued.empty(), "protected field sent inference");
     }
+    for (auto scope : {IS_TEXT, IS_PASSWORD, IS_PRIVATE}) {
+        Session session;
+        session.context->input_scope = scope;
+        session.type("Kanji"); session.key(VK_SPACE);
+        check(session.context->doc->text == (scope == IS_TEXT ? L"感じ" : L"漢字"), "personal dictionary scope policy");
+    }
+    for (auto status : {S_FALSE, E_FAIL}) {
+        Session session;
+        session.context->scope_value_status = status;
+        session.type("Kanji"); session.key(VK_SPACE);
+        check(session.context->doc->text == L"漢字", "ambiguous input scope used remote learning");
+    }
     {
         Session session;
         const auto config = container_configuration();
@@ -527,13 +556,101 @@ int container_test(bool denied, bool real_model) {
         rejected = false;
         try { container_operation(BrokerOperation::Gui, config->generation, "settings", GetTickCount64() + 1500, cancel.get()); } catch (...) { rejected = true; }
         check(rejected, "AppContainer launched desktop GUI");
+        for (const auto& full_snapshot : {snapshot_request(0), learning_wait_request(0)}) {
+            rejected = false;
+            try { (void)container_operation(BrokerOperation::Learning, config->generation, full_snapshot, GetTickCount64() + 1500, cancel.get()); }
+            catch (...) { rejected = true; }
+            check(rejected, "AppContainer received a full personal dictionary");
+        }
     }
     CoUninitialize(); return 0;
+}
+int elevated_broker_test(std::filesystem::path& fixture) {
+    const auto host = process_identity();
+    check(host.container.empty() && host.integrity == SECURITY_MANDATORY_HIGH_RID, "fixture requires a high-integrity desktop host");
+    const auto broker = container_broker_path();
+    const auto id = learning_client_id();
+    fixture = broker.parent_path() / ("container-test-elevated-" + id);
+    // Both tokens need the isolated fixture, including its broker diagnostics.
+    SecurityDescriptor access(L"D:P(A;OICI;FA;;;" + host.user + L")S:(ML;OICI;NW;;;ME)");
+    check(CreateDirectoryW(fixture.c_str(), access.attributes()) != FALSE, "create elevated fixture");
+    const auto config = fixture / L"settings.ini", dict = fixture / L"fixture.skk";
+    { std::ofstream out(dict, std::ios::binary); out << "かんじ /昇格変換/\n"; }
+    AppSettings settings{{dict}, true};
+    settings.zenz.enabled = settings.zenz.log_input = true;
+    settings.zenz.model = fixture / L"fixture.gguf";
+    settings.zenz.log_directory = fixture / L"input-logs";
+    settings.tsf_log = {true, fixture / L"tsf-logs"};
+    std::filesystem::create_directory(settings.zenz.log_directory);
+    std::filesystem::create_directory(settings.tsf_log.directory);
+    save_settings(config, settings);
+    check(SetEnvironmentVariableW(L"NSKKZIME_CONFIG", config.c_str()) != FALSE, "select elevated fixture");
+    const auto instance = config_broker_instance(config);
+    const auto launcher = launch(broker.parent_path() / L"run_medium_tests.exe", L"\"" + broker.native() +
+        L"\" --config \"" + config.native() + L"\" --test-package nskkzime-elevated-" + std::wstring(id.begin(), id.end()));
+    const auto stop = [&] {
+        const auto event = container_stop_event(instance);
+        return SetEvent(event.get()) && wait_child(launcher.get()) == 0;
+    };
+    try {
+        NativeHandle cancel(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        {
+            const auto pipe = open_pipe(container_pipe_name(host) + instance, GetTickCount64() + 15000, cancel.get(), true);
+            ULONG pid = 0; check(GetNamedPipeServerProcessId(pipe.get(), &pid) != FALSE, "read broker PID");
+            NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+            check(process.valid() && process_identity(process.get()).integrity == SECURITY_MANDATORY_MEDIUM_RID,
+                "fixture broker must have medium integrity");
+        }
+        check(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)), "initialize elevated TSF host");
+        Session session;
+        const auto snapshot = container_configuration();
+        const auto& active = snapshot->configuration.settings;
+        check(snapshot->complete && snapshot->configuration.file == config && !active.learning &&
+            !active.zenz.enabled && !active.zenz.log_input && !active.tsf_log.enabled &&
+            !container_runtime_dictionary()->registration_allowed(), "elevated host must load read-only settings");
+        session.type("Kanji"); session.key(VK_SPACE);
+        check(session.context->doc->text == L"昇格変換", "elevated TSF conversion lost the configured dictionary");
+        session.key(VK_RETURN);
+        const auto request = [&](BrokerOperation op, std::string_view body) {
+            return container_operation(op, snapshot->generation, body, GetTickCount64() + 2500, cancel.get());
+        };
+        check(request(BrokerOperation::Check, {}) == "SAME", "authenticated generation check failed");
+        LearningRequest learn{learning_client_id(), 1, {{U"かんじ", 0}, {}, {}}, DictionaryAction::Learn};
+        learn.event.candidate.text = U"昇格変換";
+        const InferenceRequest inference{1, U"かんじ", {}, {}, 2};
+        const auto denied = [&](BrokerOperation op, const std::string& body) {
+            try { (void)request(op, body); } catch (const ContainerFailure&) { return true; }
+            return false;
+        };
+        check(denied(BrokerOperation::Learning, encode_learning(learn)), "broker accepted elevated learning");
+        check(denied(BrokerOperation::Inference, encode_request(inference)), "broker accepted elevated inference");
+        check(denied(BrokerOperation::Log, encode_log_record({inference, {}, InferenceStatus::Unavailable})), "broker accepted elevated input log");
+    } catch (...) { (void)stop(); throw; }
+    CoUninitialize();
+    check(stop(), "stop isolated medium broker");
+    // Unavailable inference or a broken connection must not count as a policy denial.
+    std::vector<std::string> missing{"LRN1", "INF1", "LOG2"};
+    {
+        std::ifstream diagnostics(fixture / L"diagnostics" / L"broker.jsonl", std::ios::binary);
+        for (std::string line; std::getline(diagnostics, line);) {
+            const auto entry = nlohmann::json::parse(line);
+            if (entry.at("event") == "request_failed" && entry.at("client_pid") == GetCurrentProcessId() &&
+                entry.at("phase") == "handle" && entry.at("reason") == "validation")
+                std::erase(missing, entry.at("operation").get<std::string>());
+        }
+    }
+    check(missing.empty(), "missing authenticated policy rejection in broker diagnostics");
+    check(!std::filesystem::exists(learning_file_path(config)) && std::filesystem::is_empty(settings.zenz.log_directory) &&
+        std::filesystem::is_empty(settings.tsf_log.directory), "elevated input created a personal dictionary or log");
+    std::filesystem::remove_all(fixture);
+    std::cout << "High-integrity TSF conversion and medium broker restrictions passed\n";
+    return 0;
 }
 }
 int wmain(int argc, wchar_t** argv) {
     std::filesystem::path fixture;
     try {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--elevated-broker") return elevated_broker_test(fixture);
         if (argc == 2 && std::wstring_view(argv[1]) == L"--startup") return startup_mode_test();
         if (argc == 4 && (std::wstring_view(argv[1]) == L"--startup-early-on" || std::wstring_view(argv[1]) == L"--startup-early-input" ||
             std::wstring_view(argv[1]) == L"--startup-early-fail"))
@@ -621,7 +738,8 @@ int wmain(int argc, wchar_t** argv) {
         AppSettings settings{{dict}, true}; settings.candidates = {3, CandidateKeys::Asdfjkl};
         settings.off_key_exclusions = {L"app_container_tests.exe"};
         settings.zenz.enabled = true; settings.zenz.model = root / L"fixture.gguf";
-        settings.zenz.server = std::filesystem::path(executable).parent_path() / L"nkkz-ime-server.exe";
+        settings.zenz.server = real_model ? std::filesystem::path(executable).parent_path() / L"nkkz-ime-server.exe" :
+            std::filesystem::path(executable);
         settings.zenz.timeout_ms = 3000; settings.zenz.policy.rerank = true; settings.zenz.policy.score_timeout_ms = 3000;
         // The fixture scores in 5 ms: wait for it through the broker. The real
         // model may need a cold start, so that case keeps the asynchronous path.
@@ -744,7 +862,8 @@ int wmain(int argc, wchar_t** argv) {
                 failed |= kind == "request_failed" && event.at("phase") == "handle";
                 degraded |= kind == "snapshot_ready" && event.at("failed_sources") == 1;
                 check(!event.contains("request") && !event.contains("response"), "diagnostics included input payload");
-                check(!(kind == "request_failed" && event.at("operation") == "LRN1/WAT1"), "closed learning wait logged as a failure");
+                if (kind == "request_failed" && event.at("operation") == "LRN1/WAT1")
+                    check(event.at("reason") == "validation", "closed learning wait logged as a failure");
                 check(!(kind == "request_failed" && event.at("operation") == "INF1" && event.at("client_pid") == GetCurrentProcessId()),
                     "abandoned inference logged as a failure");
             }
@@ -753,9 +872,37 @@ int wmain(int argc, wchar_t** argv) {
         // A broken log destination must not prevent real broker bootstrap.
         std::filesystem::rename(root / L"diagnostics", root / L"saved-diagnostics");
         { std::ofstream log(root / L"diagnostics"); log << "unwritable directory fixture"; }
+        const auto generation = dictionary_configuration_id(current_settings_configuration());
+        const LookupKey reading{U"かんじ", 0};
+        const auto query = learning_lookup_request(std::span(&reading, 1), {});
+        NativeHandle lookup_cancel(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        const auto send_lookup = [&](const std::string& id) {
+            return container_operation(BrokerOperation::Learning, id, query, GetTickCount64() + 1500, lookup_cancel.get());
+        };
+        try {
+            (void)send_lookup(generation);
+            throw std::runtime_error("lookup reached a stopped broker");
+        } catch (const ContainerFailure& error) {
+            check(error.reason == ContainerReason::Win32 && error.error == ERROR_FILE_NOT_FOUND,
+                "lookup waited for a missing broker");
+        }
         ResetEvent(stop.get());
         const auto no_log_broker = launch(container_broker_path(), L"--config \"" + config.native() + L"\" --test-package " + allowed.name);
         try {
+            // A retained client need not bootstrap the restarted broker. Check waits for startup.
+            auto partial = settings; partial.dictionaries.push_back(root / L"missing.skk");
+            save_settings(config, partial);
+            const auto partial_id = dictionary_configuration_id(current_settings_configuration());
+            check(container_operation(BrokerOperation::Check, partial_id, {}, GetTickCount64() + 5000, lookup_cancel.get()) == "SAME",
+                "restarted broker did not accept the current generation");
+            try {
+                (void)send_lookup(partial_id);
+                throw std::runtime_error("restarted broker allowed learning with a missing source");
+            } catch (const ContainerFailure&) {}
+            save_settings(config, settings);
+            check(send_lookup(partial_id) == "STAL", "restarted broker used stale learning settings");
+            check(send_lookup(generation) == learning_lookup_response(read_user_dictionary(user), query),
+                "retained client could not read its learned candidates after broker restart");
             auto desktop = launch(executable, L"--desktop"); check(wait_child(desktop.get()) == 0, "logging failure prevented bootstrap");
         } catch (...) { SetEvent(stop.get()); WaitForSingleObject(no_log_broker.get(), 35000); throw; }
         SetEvent(stop.get()); check(WaitForSingleObject(no_log_broker.get(), 35000) == WAIT_OBJECT_0, "logging failure prevented stop");

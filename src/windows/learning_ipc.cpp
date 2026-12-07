@@ -1,4 +1,6 @@
 #include "learning_ipc.h"
+#include "byte_codec.h"
+#include "nskkzime/numeric.h"
 #include "settings_file.h"
 #include "local_storage.h"
 #include <bcrypt.h>
@@ -123,6 +125,51 @@ std::uint64_t user_dictionary_revision(const std::filesystem::path& file) {
     std::uint64_t revision = 0;
     for (int i = 7; i >= 0; --i) revision = (revision << 8) | header[5 + i];
     return revision;
+}
+namespace {
+void check_lookup_keys(std::span<const LookupKey> keys, std::u32string_view okuri) {
+    const auto printable = [](std::u32string_view text) {
+        return text.size() <= 1024 && std::all_of(text.begin(), text.end(), [](char32_t ch) {
+            return ch >= 32 && ch != 127 && ch <= 0x10ffff && !(ch >= 0xd800 && ch <= 0xdfff);
+        });
+    };
+    ByteReader::need(!keys.empty() && keys.size() <= 2 && printable(okuri));
+    for (const auto& key : keys) {
+        ByteReader::need(!key.reading.empty() && printable(key.reading));
+        ByteReader::need((!key.okuri && okuri.empty()) || (key.okuri >= 'a' && key.okuri <= 'z'));
+    }
+    if (keys.size() == 2) {
+        const auto numeric = numeric_reading(keys.front());
+        ByteReader::need(!numeric.numbers.empty() && numeric.key == keys.back() && keys.front() != keys.back());
+    }
+}
+}
+std::string learning_lookup_request(std::span<const LookupKey> keys, std::u32string_view okuri) {
+    check_lookup_keys(keys, okuri);
+    ByteWriter writer("QRY1");
+    writer.number(static_cast<std::uint32_t>(keys.size()));
+    for (const auto& key : keys) {
+        writer.text(utf8(key.reading)); writer.number(static_cast<unsigned char>(key.okuri));
+    }
+    writer.text(utf8(okuri));
+    return std::move(writer.bytes);
+}
+std::string learning_lookup_response(const UserDictionary& dictionary, std::string_view request) {
+    ByteReader reader(request, "QRY1");
+    const auto count = reader.number();
+    ByteReader::need(count >= 1 && count <= 2);
+    std::vector<LookupKey> keys;
+    for (std::uint32_t i = 0; i < count; ++i) {
+        auto text = from_utf8(reader.text(4096));
+        const auto letter = reader.number();
+        ByteReader::need(letter <= 127);
+        keys.push_back({std::move(text), static_cast<char>(letter)});
+    }
+    const auto suffix = from_utf8(reader.text(4096));
+    reader.end(); check_lookup_keys(keys, suffix);
+    auto result = dictionary.project(keys, suffix).serialize();
+    ByteReader::need(result.size() <= learning_lookup_limit);
+    return result;
 }
 std::string learning_snapshot_response(const std::filesystem::path& file, std::string_view request) {
     need(request.size() == 12 && request.starts_with("GET1"), "invalid snapshot request");

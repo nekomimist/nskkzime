@@ -58,7 +58,7 @@ void core_tests() {
     engine.reset(); type(engine,"/abc"); check(engine.inference_reading().empty(),"abbrev submitted for generation");
     engine.reset(); type(engine,"KaKu"); check(engine.inference_reading().empty(),"okuri submitted for generation");
 }
-void ipc_tests(const std::filesystem::path& server) {
+void ipc_tests(const std::filesystem::path& server, const std::filesystem::path& test_executable) {
     const char* phase = "initial connection";
     try {
     const auto name = token(); const auto process = launch_dummy_server(server,name,250,1000);
@@ -66,24 +66,31 @@ void ipc_tests(const std::filesystem::path& server) {
     InferenceResponse first;
     const auto ready = GetTickCount64()+5000;
     for (;;) {
-        try { first = inference_exchange(name,{1,U"みかん",U"前",U"後",5},GetTickCount64()+1500,cancel.get()); break; }
+        try { first = inference_exchange(server,name,{1,U"みかん",U"前",U"後",5},GetTickCount64()+1500,cancel.get()); break; }
         catch (const InferenceFailure& f) { if (f.status != InferenceStatus::Unavailable || GetTickCount64() >= ready) throw; Sleep(10); }
     }
     check(first.candidates.front() == U"試験〈みかん〉","real pipe response");
+    phase = "server identity";
+    try {
+        inference_exchange(test_executable, name, {18, U"照合"}, GetTickCount64() + 1500, cancel.get());
+        check(false, "accepted a server with a different executable");
+    } catch (const InferenceFailure& failure) {
+        check(failure.status == InferenceStatus::InvalidResponse, "wrong server identity status");
+    }
     phase = "concurrent connections";
     std::vector<std::future<InferenceResponse>> peers;
-    for (std::uint64_t i=2;i<8;++i) peers.push_back(std::async(std::launch::async,[&,i] { return inference_exchange(name,{i,U"同時",U"",U"",1},GetTickCount64()+3000,cancel.get()); }));
+    for (std::uint64_t i=2;i<8;++i) peers.push_back(std::async(std::launch::async,[&,i] { return inference_exchange(server,name,{i,U"同時",U"",U"",1},GetTickCount64()+3000,cancel.get()); }));
     for (std::size_t i=0;i<peers.size();++i) check(peers[i].get().id == i+2,"concurrent response mixed");
     const auto start = GetTickCount64();
     phase = "cancellation";
-    auto cancelled = std::async(std::launch::async,[&] { try { inference_exchange(name,{9,U"取消",U"",U"",1},GetTickCount64()+1500,cancel.get()); } catch (const InferenceFailure& f) { return f.status; } return InferenceStatus::Ok; });
+    auto cancelled = std::async(std::launch::async,[&] { try { inference_exchange(server,name,{9,U"取消",U"",U"",1},GetTickCount64()+1500,cancel.get()); } catch (const InferenceFailure& f) { return f.status; } return InferenceStatus::Ok; });
     Sleep(30); SetEvent(cancel.get()); check(cancelled.get() == InferenceStatus::Cancelled && GetTickCount64()-start < 800,"I/O cancellation stalled");
     ResetEvent(cancel.get());
-    try { inference_exchange(name,{10,U"期限",U"",U"",1},GetTickCount64()+30,cancel.get()); check(false,"timeout accepted"); }
+    try { inference_exchange(server,name,{10,U"期限",U"",U"",1},GetTickCount64()+30,cancel.get()); check(false,"timeout accepted"); }
     catch (const InferenceFailure& f) { check(f.status == InferenceStatus::Timeout,"wrong timeout status"); }
     {
         phase = "client replacement";
-        std::vector<InferenceCompletion> delivered; InferenceClient client({name,{},1500},[&](auto value) { delivered.push_back(std::move(value)); });
+        std::vector<InferenceCompletion> delivered; InferenceClient client({name,server,1500},[&](auto value) { delivered.push_back(std::move(value)); });
         const auto now = GetTickCount64(); client.submit({11,U"古い",U"",U"",1}); client.submit({12,U"新しい",U"",U"",1});
         check(GetTickCount64()-now < 100,"UI submission waited for server");
         const auto end = GetTickCount64()+3000;
@@ -93,7 +100,7 @@ void ipc_tests(const std::filesystem::path& server) {
     }
     phase = "immediate timeout and client destruction";
     {
-        InferenceClient client({name,{},1500},[](auto) { throw std::runtime_error("immediate request notified UI"); });
+        InferenceClient client({name,server,1500},[](auto) { throw std::runtime_error("immediate request notified UI"); });
         const auto before = GetTickCount64();
         client.submit({16,U"期限",U"",U"",1}, 1500, true);
         check(!client.wait_for_response(16, before + 20) && GetTickCount64()-before < 200,
@@ -101,7 +108,7 @@ void ipc_tests(const std::filesystem::path& server) {
         // Destruction must not wait for or invalidate the worker.
     }
     {
-        InferenceClient client({name,{},1500},[](auto) {});
+        InferenceClient client({name,server,1500},[](auto) {});
         const auto deadline = client.submit({17,U"復帰",U"",U"",1},1000,true);
         const auto response = client.wait_for_response(17, deadline);
         check(response && response->id == 17,"timed-out immediate request damaged the next client");
@@ -112,7 +119,7 @@ void ipc_tests(const std::filesystem::path& server) {
     const auto restarted = launch_dummy_server(server,name,0,600);
     const auto restart_ready = GetTickCount64()+3000;
     for (;;) {
-        try { check(inference_exchange(name,{14,U"再開",U"",U"",1},restart_ready,cancel.get()).id==14,"restart failed"); break; }
+        try { check(inference_exchange(server,name,{14,U"再開",U"",U"",1},restart_ready,cancel.get()).id==14,"restart failed"); break; }
         catch (const InferenceFailure& failure) {
             if (failure.status!=InferenceStatus::Unavailable || GetTickCount64()>=restart_ready) throw;
             check(WaitForSingleObject(restarted.get(),0)==WAIT_TIMEOUT,"restarted server exited before readiness"); Sleep(10);
@@ -121,14 +128,14 @@ void ipc_tests(const std::filesystem::path& server) {
     phase = "idle-check boundary connections";
     for (std::uint64_t i=0;i<12;++i) {
         Sleep(90+static_cast<DWORD>(i%3)*10);
-        check(inference_exchange(name,{100+i,U"接続",U"",U"",1},GetTickCount64()+1500,cancel.get()).id==100+i,"accept lost at idle-check boundary");
+        check(inference_exchange(server,name,{100+i,U"接続",U"",U"",1},GetTickCount64()+1500,cancel.get()).id==100+i,"accept lost at idle-check boundary");
     }
     check(WaitForSingleObject(restarted.get(),3000)==WAIT_OBJECT_0,"restarted helper did not exit");
     phase = "launch on demand";
     {
         const auto fresh = token(); std::vector<DWORD> launched;
         const InferenceLauncher launch = [&](DWORD idle) { launched.push_back(idle); return launch_dummy_server(server,fresh,0,idle); };
-        check(inference_exchange_launching(fresh,{15,U"起動",U"",U"",1},GetTickCount64()+5000,cancel.get(),launch,600).id==15 &&
+        check(inference_exchange_launching(server,fresh,{15,U"起動",U"",U"",1},GetTickCount64()+5000,cancel.get(),launch,600).id==15 &&
             launched.size()==1 && launched[0]==600,"server was not launched once with its idle limit");
     }
     } catch (const InferenceFailure& failure) {
@@ -138,6 +145,6 @@ void ipc_tests(const std::filesystem::path& server) {
 }
 int wmain(int argc,wchar_t** argv) {
     if (argc!=2) return 2;
-    try { protocol_tests(); core_tests(); ipc_tests(argv[1]); std::cout<<"PASS protocol, core fallback, real pipes, concurrency, cancellation, deadlines and restart\n"; return 0; }
+    try { protocol_tests(); core_tests(); ipc_tests(argv[1], std::filesystem::absolute(argv[0])); std::cout<<"PASS protocol, core fallback, real pipes, concurrency, cancellation, deadlines and restart\n"; return 0; }
     catch (const std::exception& e) { std::cerr<<"FAIL "<<e.what()<<'\n'; return 1; }
 }

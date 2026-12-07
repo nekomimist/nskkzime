@@ -61,6 +61,48 @@ int main() {
                 s.type("a"); equal(s.engine.preedit(), std::string_view(input) == "KaKy" ? U"▽かあ" : U"▽かんあ");
             }
         }},
+        {"conversion/bounded-reading-okuri-and-abbrev", [] {
+            Session s; s.type("Q"); s.type(std::string(max_composition_chars, 'a'));
+            s.type("aK");
+            require(s.engine.stage() == Stage::Reading && s.engine.reading_length() == max_composition_chars &&
+                    s.engine.pending_romaji_length() == 0, "full reading accepted extra kana or began okuri");
+            s.key({KeyCode::Backspace}); s.type("Ku");
+            require(s.engine.reading_length() + s.engine.okuri_length() == max_composition_chars, "okuri lost at limit");
+            s.type("a");
+            require(s.engine.composition_text().size() == max_composition_chars, "okuri exceeded limit");
+            s.key({KeyCode::Cancel}); s.type("/"); s.type(std::string(max_composition_chars + 1, 'a'));
+            s.key({KeyCode::Backspace}); s.type("b"); s.key({KeyCode::Enter});
+            equal(s.committed, std::u32string(max_composition_chars - 1, U'a') + U"b");
+        }},
+        {"conversion/bounded-custom-romaji-expansion", [] {
+            const auto rules = RomajiRules::parse("version=1\nwi\tWIDE\n");
+            Engine engine(demo_dictionary(), false, rules);
+            engine.handle({KeyCode::Character, 'Q'});
+            for (std::size_t i = 0; i < max_composition_chars - 1; ++i) engine.handle({KeyCode::Character, 'a'});
+            engine.handle({KeyCode::Character, 'w'}); engine.handle({KeyCode::Character, 'i'});
+            require(engine.pending_romaji_length() == 1 && engine.composition_text().size() == max_composition_chars,
+                    "oversized custom expansion changed the pending prefix");
+            engine.handle({KeyCode::Cancel});
+            require(engine.composition_text().empty(), "cancel failed at limit");
+        }},
+        {"conversion/numeric-budget-after-expansion", [] {
+            auto dictionary = std::make_shared<MemoryDictionary>();
+            std::vector<Candidate> templates;
+            const std::size_t digits = 512;
+            const auto expected = SkkCandidateBudget::max_characters / (digits + digits + 1);
+            for (std::size_t i = 0; i <= expected; ++i)
+                templates.push_back({std::to_string(i), U"#0" + std::u32string(1, static_cast<char32_t>(U'一' + i)), {}});
+            dictionary->add({U"#"}, templates);
+            Engine engine(dictionary);
+            engine.handle({KeyCode::Character, '/'});
+            for (std::size_t i = 0; i < digits; ++i) engine.handle({KeyCode::Character, '9'});
+            engine.handle({KeyCode::Space});
+            require(engine.candidates().size() == expected, "expanded candidates exceeded the per-reading budget");
+            require(engine.candidates().back().id == templates[expected - 1].id, "priority changed at budget boundary");
+            const auto chosen = engine.handle({KeyCode::SelectCandidate, 0, expected - 1});
+            require(chosen.learning && chosen.learning->key == LookupKey{U"#"} &&
+                    chosen.learning->candidate.text == templates[expected - 1].text, "bounded selection lost raw numeric provenance");
+        }},
         {"input/idle-special-keys-pass-through", [] {
             Session s; for (auto key : {KeyCode::Enter, KeyCode::Backspace, KeyCode::Cancel, KeyCode::Space})
                 require(!s.key({key}).consumed, "idle key must pass through");

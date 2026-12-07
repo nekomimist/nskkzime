@@ -19,9 +19,9 @@ BrokerOperation broker_operation(std::string_view bytes) noexcept {
         if (operation == BrokerOperation::Init ? bytes == code : bytes.starts_with(code)) return operation;
     return BrokerOperation::Unknown;
 }
-bool broker_learning_wait(std::string_view bytes) noexcept {
-    return broker_operation(bytes) == BrokerOperation::Learning && bytes.size() >= header_size &&
-        bytes.substr(header_size).starts_with("WAT1");
+std::string_view broker_learning_command(std::string_view bytes) noexcept {
+    if (broker_operation(bytes) != BrokerOperation::Learning || bytes.size() < header_size + operation_size) return {};
+    return bytes.substr(header_size, operation_size);
 }
 std::string encode_broker_request(BrokerOperation operation, std::string_view generation, std::string_view body) {
     const auto entry = std::ranges::find(codes, operation, &OperationCode::operation);

@@ -2,6 +2,7 @@
 #include "nskkzime/numeric.h"
 #include <algorithm>
 #include <array>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <unordered_set>
@@ -268,20 +269,7 @@ void Engine::convert(Result& result) {
     // A worker can publish a snapshot between lookup and the delivery check.
     if (refresh) stored = lookup_candidates();
     std::vector<Candidate> found_candidates;
-    found_candidates.reserve(stored.size());
-    const auto add = [&](const LookupKey& key, Candidate candidate) {
-        const auto raw = candidate.text;
-        bool converted = false;
-        if (candidate.source == CandidateSource::Dictionary) {
-            const auto expanded = expand_numeric(raw, numeric.numbers);
-            if (!expanded || expanded->text.empty()) return;
-            candidate.text = expanded->text; converted = expanded->converted;
-        }
-        if (converted || key != lookup)
-            candidate.origin = CandidateOrigin{key, converted ? numeric.key : lookup, raw};
-        if (std::none_of(found_candidates.begin(), found_candidates.end(),
-            [&](const Candidate& item) { return item.text == candidate.text; })) found_candidates.push_back(std::move(candidate));
-    };
+    found_candidates.reserve(std::min(stored.size(), SkkCandidateBudget::max_candidates));
     if (numeric.numbers.empty()) {
         for (const auto& item : registered_)
             if (item.key == lookup && item.okuri == input_.okuri) found_candidates.push_back(item.candidate);
@@ -290,10 +278,35 @@ void Engine::convert(Result& result) {
             if (std::none_of(found_candidates.begin(), found_candidates.begin() + static_cast<std::ptrdiff_t>(cached_count),
                 [&](const Candidate& item) { return item.text == found.candidate.text; })) found_candidates.push_back(std::move(found.candidate));
     } else {
+        SkkCandidateBudget display_budget;
+        std::set<std::u32string> displayed;
+        bool full = false;
+        const auto add = [&](const LookupKey& key, Candidate candidate) {
+            if (full) return;
+            auto raw = std::move(candidate.text);
+            bool converted = false;
+            if (candidate.source == CandidateSource::Dictionary) {
+                auto expanded = expand_numeric(raw, numeric.numbers);
+                if (!expanded || expanded->text.empty()) return;
+                candidate.text = std::move(expanded->text);
+                converted = expanded->converted;
+            } else candidate.text = raw;
+            if (!displayed.insert(candidate.text).second) return;
+            if (!display_budget.add(1, lookup.reading.size() + input_.okuri.size() + candidate.text.size() + candidate.annotation.size())) {
+                full = true;
+                return;
+            }
+            if (converted || key != lookup)
+                candidate.origin = CandidateOrigin{key, converted ? numeric.key : lookup, std::move(raw)};
+            found_candidates.push_back(std::move(candidate));
+        };
         for (const auto& key : keys)
             for (const auto& item : registered_)
                 if (item.key == key && item.okuri == input_.okuri) add(key, item.candidate);
-        for (auto& found : stored) add(found.key, std::move(found.candidate));
+        for (auto& found : stored) {
+            if (full) break;
+            add(found.key, std::move(found.candidate));
+        }
     }
     input_.candidates = found_candidates.empty() ? nullptr :
         std::make_shared<const std::vector<Candidate>>(std::move(found_candidates));
@@ -553,28 +566,36 @@ void Engine::handle_kana_command(Result& result) {
         clear_composition();
     }
 }
-char Engine::normalize_shifted_character(char ch, Result& result) {
-    const bool azik = profile_.method() == InputMethod::Azik;
-    // Case-sensitive continuations such as zL take precedence over Shift handling.
-    const bool shifted_sokuon = azik && ch == profile_.shifted_sokuon_key();
-    if (((ch >= 'A' && ch <= 'Z') || shifted_sokuon) && !input_.romaji.accepts(ch)) {
-        ch = shifted_sokuon ? ';' : static_cast<char>(ch - 'A' + 'a');
-        const auto previous_stage = input_.stage;
-        if (input_.stage == Stage::Direct) {
-            if (!azik) append(input_.romaji.flush(), result);
-            input_.stage = Stage::Reading;
-        } else if (input_.stage == Stage::Reading && !input_.reading.empty()) {
-            append(input_.romaji.flush(), result);
-            input_.stage = Stage::Okuri; input_.okuri_letter = ch;
-        }
-        input_.shifted_kana_start = input_.stage != previous_stage && profile_.correct_initial_shift() && (ch == 'k' || ch == 'w');
-        // While forming the first kana or an established okuri, an extra
-        // shifted letter continues the romaji (KAnji, KYOu, KaKU, KOroNDe).
-    }
-    return ch;
-}
 void Engine::push_romaji(char ch, Result& result) {
-    append(input_.romaji.push(ch), result);
+    // Compute one key on the small romaji state first. A custom rule can emit
+    // several kana and a carry; either accept the whole key or keep the prefix.
+    auto roman = input_.romaji;
+    auto stage = input_.stage;
+    std::u32string flushed;
+    const bool azik = profile_.method() == InputMethod::Azik;
+    const bool shifted_sokuon = azik && ch == profile_.shifted_sokuon_key();
+    const bool shifted = ((ch >= 'A' && ch <= 'Z') || shifted_sokuon) && !roman.accepts(ch);
+    if (shifted) {
+        ch = shifted_sokuon ? ';' : static_cast<char>(ch - 'A' + 'a');
+        if (stage == Stage::Direct) {
+            if (!azik) flushed = roman.flush();
+            stage = Stage::Reading;
+        } else if (stage == Stage::Reading && !input_.reading.empty()) {
+            flushed = roman.flush();
+            stage = Stage::Okuri;
+        }
+    }
+    auto output = roman.push(ch);
+    const auto active_prefix = input_.stage == Stage::Direct ? 0 : flushed.size();
+    if (stage != Stage::Direct && input_.reading.size() + input_.okuri.size() + active_prefix +
+            output.size() + roman.pending().size() > max_composition_chars) return;
+
+    if (!flushed.empty()) append(std::move(flushed), result);
+    if (shifted) input_.shifted_kana_start = stage != input_.stage && profile_.correct_initial_shift() && (ch == 'k' || ch == 'w');
+    if (stage == Stage::Okuri && stage != input_.stage) input_.okuri_letter = ch;
+    input_.stage = stage;
+    input_.romaji = std::move(roman);
+    append(std::move(output), result);
     if (input_.stage == Stage::Okuri && !input_.okuri.empty() && input_.romaji.pending().empty()) convert(result);
 }
 void Engine::handle_character(char ch, Result& result) {
@@ -588,11 +609,11 @@ void Engine::handle_character(char ch, Result& result) {
     }
     if (input_.abbrev) {
         // ASCII spelling and case are the dictionary key; q/l are ordinary letters.
-        input_.reading += static_cast<unsigned char>(ch);
+        if (input_.reading.size() < max_composition_chars) input_.reading += static_cast<unsigned char>(ch);
         return;
     }
     if (handle_mode_command(ch, result)) return;
-    push_romaji(normalize_shifted_character(ch, result), result);
+    push_romaji(ch, result);
 }
 Result Engine::handle_input(Key key) {
     Result result; result.consumed = true;

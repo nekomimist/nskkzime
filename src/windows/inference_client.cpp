@@ -64,11 +64,11 @@ struct InferenceClient::State {
     // Desktop only: connect, launching the configured server while it is absent.
     InferenceResponse exchange(const InferenceRequest& request, ULONGLONG deadline, HANDLE cancel) const {
         InferenceLauncher launch;
-        if (!config.server.empty()) launch = [config = config, deadline, cancel](DWORD idle) {
+        if (!config.model.empty()) launch = [config = config, deadline, cancel](DWORD idle) {
             return launch_zenz_server(config.server, config.model, config.token, config.threads,
                 (std::max)(config.timeout_ms, static_cast<DWORD>(config.policy.score_timeout_ms)), idle, deadline, cancel);
         };
-        return inference_exchange_launching(config.token, request, deadline, cancel, launch, config.idle_ms);
+        return inference_exchange_launching(config.server, config.token, request, deadline, cancel, launch, config.idle_ms);
     }
     void run() noexcept {
         for (;;) {

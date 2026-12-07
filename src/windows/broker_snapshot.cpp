@@ -20,6 +20,17 @@ ByteWriter bootstrap_header(const BrokerBootstrap& value, std::size_t count) {
     return w;
 }
 }
+AppSettings BrokerBootstrap::client_settings(bool privileged) const {
+    auto result = parse_settings(settings);
+    // A privileged host consumes conversion data only. Keep its input and
+    // document diagnostics out of the ordinary user's files and processes.
+    if (privileged) {
+        result.learning = false;
+        result.zenz = {};
+        result.tsf_log = {};
+    }
+    return result;
+}
 BrokerBootstrap decode_broker_bootstrap(std::string bytes) {
     BrokerBootstrap value;
     value.frame = std::make_shared<const std::string>(std::move(bytes));
@@ -49,20 +60,25 @@ BrokerSnapshot build_broker_snapshot(const SettingsConfiguration& config, std::s
     auto output = bootstrap_header(value, dictionaries.sources.size());
     std::vector<std::string> compiled_fallbacks;
     compiled_fallbacks.reserve(dictionaries.sources.size());
+    std::vector<DictionaryImageView> images;
     std::size_t size = output.bytes.size();
     for (const auto& source : dictionaries.sources) {
-        std::string_view image;
-        if (const auto* compiled = dynamic_cast<const CompiledDictionary*>(source.get())) image = compiled->image();
+        if (const auto* compiled = dynamic_cast<const CompiledDictionary*>(source.get())) images.push_back(compiled->image());
         else if (const auto* parsed = dynamic_cast<const SkkDictionary*>(source.get()))
-            image = compiled_fallbacks.emplace_back(CompiledDictionary::compile(*parsed));
+            images.emplace_back(compiled_fallbacks.emplace_back(CompiledDictionary::compile(*parsed)));
         else throw std::runtime_error("unsupported broker dictionary source");
+        const auto& image = images.back();
         if (size > container_response_limit - 4 || image.size() > container_response_limit - 4 - size)
             throw std::runtime_error("snapshot too large");
         size += 4 + image.size();
-        value.images.push_back(image);
     }
     output.bytes.reserve(size);
-    for (auto image : value.images) output.text(image);
+    for (const auto image : images) {
+        output.number(static_cast<std::uint32_t>(image.size()));
+        const auto start = output.bytes.size();
+        output.bytes.resize(start + image.size());
+        image.read(0, output.bytes.data() + start, image.size());
+    }
     return {std::move(output.bytes), value.learning, static_cast<int>(dictionaries.sources.size()),
         static_cast<int>(config.demo ? 0 : config.settings.dictionaries.size() - dictionaries.sources.size()), romaji.failed};
 }

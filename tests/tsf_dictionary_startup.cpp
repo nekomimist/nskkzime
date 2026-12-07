@@ -77,7 +77,7 @@ int wmain(int argc,wchar_t** argv) {
             const auto start=std::chrono::steady_clock::now();check(SUCCEEDED(service->ActivateEx(host.Get(),1,0)),"cached activate");
             const auto activation_ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
             wait_for_dictionary(is_ready);
-            check(status_contains(L"永続キャッシュ") || status_contains(L"共有キャッシュ"),"DLL did not reuse the compiled dictionary");
+            check(status_contains(L"永続キャッシュ"),"DLL did not reuse the compiled dictionary");
             ComPtr<test_host::Context> context;context.Attach(new test_host::Context);
             type(keys.Get(),context.Get(),"Kanji");key(keys.Get(),context.Get(),VK_SPACE);key(keys.Get(),context.Get(),VK_RETURN);
             check(context->doc->text==L"漢字","cached conversion changed candidate text");

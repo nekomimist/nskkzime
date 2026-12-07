@@ -1,6 +1,7 @@
 #include "binary_layout.h"
 #include "app_container.h"
 #include "settings_file.h"
+#include "nskkzime/inference.h"
 #include <appmodel.h>
 #include <shlobj.h>
 #include <sddl.h>
@@ -78,20 +79,35 @@ void grant_query(HANDLE object, DWORD rights, const std::vector<std::wstring>& s
     } catch (...) { LocalFree(next); LocalFree(raw); throw; }
     LocalFree(next); LocalFree(raw);
 }
-DWORD check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
+struct PipePeer { DWORD pid, integrity; };
+PipePeer check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
     ULONG pid = 0; native_need((server ? GetNamedPipeClientProcessId(pipe, &pid) : GetNamedPipeServerProcessId(pipe, &pid)) != FALSE);
     NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)); native_need(process.valid());
     const auto identity = process_identity(process.get());
     need(identity.user == expected.user && identity.session == expected.session);
     if (server) need(identity.container == expected.container);
     else {
-        need(identity.container.empty());
+        need(identity.container.empty() && identity.integrity == SECURITY_MANDATORY_MEDIUM_RID);
         std::wstring path(32768, L'\0'); DWORD size = static_cast<DWORD>(path.size());
         native_need(QueryFullProcessImageNameW(process.get(), PROCESS_NAME_NATIVE, path.data(), &size) != FALSE); path.resize(size);
         const auto wanted = container_broker_image_path();
         need(CompareStringOrdinal(path.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL);
     }
-    return pid;
+    return {pid, identity.integrity};
+}
+std::size_t response_limit(std::string_view request) {
+    switch (broker_operation(request)) {
+    case BrokerOperation::Init: return container_response_limit;
+    case BrokerOperation::Inference: return inference_max_line;
+    case BrokerOperation::Learning: {
+        const auto body = decode_broker_request(request).body;
+        if (body.starts_with("GET1") || body.starts_with("WAT1")) return learning_max_bytes + 4;
+        if (body.starts_with("QRY1")) return learning_lookup_limit;
+        break;
+    }
+    default: break;
+    }
+    return 4; // SAME, STAL, FULL, OKAY, or the input-log status.
 }
 NativeHandle control_object(bool mutex, std::wstring_view instance) {
     need(instance.size() <= 192 && instance.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == instance.npos);
@@ -107,6 +123,10 @@ ProcessIdentity process_identity(HANDLE process) {
     ProcessIdentity result;
     const auto user = token_info(token.get(), TokenUser); result.user = sid_text(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid);
     const auto session = token_info(token.get(), TokenSessionId); result.session = *reinterpret_cast<const DWORD*>(session.data());
+    const auto label = token_info(token.get(), TokenIntegrityLevel);
+    const auto sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(label.data())->Label.Sid;
+    need(IsValidSid(sid) && *GetSidSubAuthorityCount(sid) != 0);
+    result.integrity = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
     const auto container = token_info(token.get(), TokenIsAppContainer);
     if (*reinterpret_cast<const DWORD*>(container.data())) {
         const auto info = token_info(token.get(), TokenAppContainerSid);
@@ -115,6 +135,10 @@ ProcessIdentity process_identity(HANDLE process) {
     return result;
 }
 bool in_app_container() { static const bool value = !process_identity().container.empty(); return value; }
+bool privileged_host() {
+    static const bool value = process_identity().integrity > SECURITY_MANDATORY_MEDIUM_RID;
+    return value;
+}
 bool redirected_data_context() {
     UINT32 size = 0;
     if (GetCurrentPackageFullName(&size, nullptr) != APPMODEL_ERROR_NO_PACKAGE) return true;
@@ -138,7 +162,7 @@ bool redirected_data_context() {
     return CompareStringOrdinal(opened.data(), static_cast<int>(opened.size()), file.c_str(), -1, TRUE) != CSTR_EQUAL;
 }
 bool uses_data_broker() {
-    if (in_app_container()) return true;
+    if (in_app_container() || privileged_host()) return true;
     // An explicit configuration file remains private to its host.
     if (GetEnvironmentVariableW(L"NSKKZIME_CONFIG", nullptr, 0)) return false;
     static const bool redirected = redirected_data_context();
@@ -178,10 +202,11 @@ std::string container_exchange(std::string_view request, ULONGLONG deadline, HAN
     auto name = identity.container.empty() ? container_pipe_name(identity) : L"\\\\.\\pipe\\LOCAL\\nskkzime-broker-v1-" + identity.user;
     if (identity.container.empty() && environment_value(L"NSKKZIME_CONFIG")) name += config_broker_instance(settings_file_path());
     return piped([&] {
-        // The broker may be starting or recreating its endpoint.
-        const auto pipe = open_pipe(name, deadline, cancel, true); check_peer(pipe.get(), false, identity);
+        // Lookup runs during a key edit. Fall back immediately if the broker is absent.
+        const bool wait_for_server = broker_learning_command(request) != "QRY1";
+        const auto pipe = open_pipe(name, deadline, cancel, wait_for_server); check_peer(pipe.get(), false, identity);
         send_frame(pipe.get(), request, container_request_limit, deadline, cancel);
-        auto response = receive_frame(pipe.get(), container_response_limit, deadline, cancel);
+        auto response = receive_frame(pipe.get(), response_limit(request), deadline, cancel);
         send_receipt(pipe.get(), deadline, cancel); return response;
     });
 }
@@ -257,7 +282,9 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
             try {
                 piped([&] { accept_pipe(listener.pipe.get(), GetTickCount64() + 60000, stop); });
                 started = GetTickCount64();
-                phase(ContainerPhase::Authenticate); diagnostic.client = check_peer(listener.pipe.get(), true, listener.peer);
+                phase(ContainerPhase::Authenticate);
+                const auto peer = check_peer(listener.pipe.get(), true, listener.peer);
+                diagnostic.client = peer.pid;
                 phase(ContainerPhase::Read);
                 const auto request = piped([&] { return receive_frame(listener.pipe.get(), container_request_limit, GetTickCount64() + 2000, stop); });
                 const auto operation = broker_operation(request);
@@ -275,6 +302,13 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
                 phase(ContainerPhase::Handle);
                 if (bootstrap) { auto received = diagnostic; received.event = ContainerEvent::BootstrapReceived; emit(observer, received); }
                 need(listener.peer.container.empty() || operation != BrokerOperation::Gui);
+                if (peer.integrity > SECURITY_MANDATORY_MEDIUM_RID)
+                    need(operation == BrokerOperation::Init || operation == BrokerOperation::Check || operation == BrokerOperation::Gui);
+                if (!listener.peer.container.empty() && operation == BrokerOperation::Learning) {
+                    const auto body = decode_broker_request(request).body;
+                    // Full learning snapshots are for desktop clients only.
+                    need(!body.starts_with("GET1") && !body.starts_with("WAT1"));
+                }
                 const auto deadline = GetTickCount64() + 30000;
                 const auto cancelled = [&] { return GetTickCount64() >= deadline || WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 ||
                     !pipe_peer_open(listener.pipe.get()); };
@@ -282,7 +316,7 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
                 check_deadline(deadline, stop);
                 if (!pipe_peer_open(listener.pipe.get())) throw Failure(ContainerReason::Cancelled); // The client stopped waiting.
                 phase(ContainerPhase::Write);
-                piped([&] { send_frame(listener.pipe.get(), response, container_response_limit, deadline, stop); });
+                piped([&] { send_frame(listener.pipe.get(), response, response_limit(request), deadline, stop); });
                 phase(ContainerPhase::Acknowledge);
                 piped([&] { receive_receipt(listener.pipe.get(), GetTickCount64() + 1000, stop); });
                 if (bootstrap) { diagnostic.event = ContainerEvent::BootstrapComplete; diagnostic.elapsed_ms = GetTickCount64() - started; emit(observer, diagnostic); }

@@ -14,6 +14,7 @@ struct BrokerBootstrap {
     bool learning = false, complete = false;
     std::shared_ptr<const std::string> frame; // Owns the decoded image views.
     std::vector<std::string_view> images; // Compiled dictionaries, in priority order.
+    AppSettings client_settings(bool privileged) const;
 };
 BrokerBootstrap decode_broker_bootstrap(std::string);
 struct BrokerSnapshot {

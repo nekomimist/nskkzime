@@ -58,7 +58,7 @@ RuntimeDictionarySnapshot bootstrap() {
     NativeHandle cancel(CreateEventW(nullptr, TRUE, FALSE, nullptr));
     auto response = decode_broker_bootstrap(container_operation(BrokerOperation::Init, {}, {}, GetTickCount64() + 30000, cancel.get()));
     auto config = std::make_shared<ContainerConfiguration>();
-    config->configuration.settings = parse_settings(response.settings);
+    config->configuration.settings = response.client_settings(privileged_host());
     config->configuration.file = wide_message(response.file);
     config->configuration.demo = response.demo;
     config->generation = std::move(response.generation);

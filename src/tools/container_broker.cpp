@@ -25,6 +25,18 @@ struct Broker {
     std::string snapshot_generation;
     bool snapshot_learning = false;
     std::unique_ptr<InputLog> logger;
+    std::mutex user_dictionary_mutex;
+    std::filesystem::path user_dictionary_file;
+    std::optional<UserDictionary> user_dictionary;
+    std::string lookup(const std::filesystem::path& file, std::string_view query) {
+        const std::lock_guard lock(user_dictionary_mutex);
+        if (!user_dictionary || user_dictionary_file != file || user_dictionary->revision() != user_dictionary_revision(file)) {
+            auto current = read_user_dictionary(file);
+            user_dictionary_file = file;
+            user_dictionary = std::move(current);
+        }
+        return learning_lookup_response(*user_dictionary, query);
+    }
     std::string snapshot(const SettingsConfiguration& config, const std::string& id) {
         // Only configured paths are opened; no file path comes from a client.
         const std::lock_guard lock(snapshot_mutex);
@@ -39,14 +51,14 @@ struct Broker {
         }
         return std::move(loaded.bytes);
     }
-    bool learning_allowed(const SettingsConfiguration& config, const std::string& id) {
-        {
-            const std::lock_guard lock(snapshot_mutex);
-            if (snapshot_generation == id) return snapshot_learning;
-        }
-        (void)snapshot(config, id);
+    bool learning_allowed(const RuntimeConfiguration& runtime, const std::string& id) {
         const std::lock_guard lock(snapshot_mutex);
-        return snapshot_generation == id && snapshot_learning;
+        if (snapshot_generation != id) {
+            // A retained client can send a learning request before the first bootstrap after a restart.
+            snapshot_learning = runtime.learning && !load_dictionaries(runtime.dictionaries, runtime.cache_root).failed;
+            snapshot_generation = id;
+        }
+        return snapshot_learning;
     }
     std::string handle(std::string_view bytes, const std::function<bool()>& cancelled) {
         const auto config = current_settings_configuration(); const auto id = dictionary_configuration_id(config);
@@ -75,9 +87,10 @@ struct Broker {
             return "OKAY";
         }
         if (operation == BrokerOperation::Learning) {
-            if (!learning_allowed(config, id)) throw std::runtime_error("learning disabled");
+            if (!learning_allowed(runtime, id)) throw std::runtime_error("learning disabled");
             const auto& file = runtime.user_file;
-            // Snapshots come from the saved file, so polling containers never keep the helper alive.
+            if (body.starts_with("QRY1")) return lookup(file, body);
+            // Full snapshots are available only on the desktop endpoint.
             if (body.size() == 12 && body.starts_with("GET1")) return learning_snapshot_response(file, body);
             if (body.size() == 12 && body.starts_with("WAT1")) {
                 auto response = learning_wait_response(file, body, cancelled);
@@ -105,7 +118,7 @@ struct Broker {
                 return launch_zenz_server(settings->server, settings->model, settings->token, settings->threads,
                     (std::max)(settings->timeout_ms, static_cast<DWORD>(settings->policy.score_timeout_ms)), idle, deadline, cancel.get());
             };
-            try { return encode_response(inference_exchange_launching(settings->token, request, deadline, cancel.get(), launch, settings->idle_ms)); }
+            try { return encode_response(inference_exchange_launching(settings->server, settings->token, request, deadline, cancel.get(), launch, settings->idle_ms)); }
             catch (const InferenceFailure& failure) {
                 // Only cancelled() sets the event: the client closed, or the broker stops or gives up.
                 if (failure.status == InferenceStatus::Cancelled) throw ContainerFailure(ContainerReason::Cancelled);
@@ -144,6 +157,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (in_app_container()) throw std::runtime_error("broker requires a desktop process");
         if (!explicit_config && redirected_data_context()) throw std::runtime_error("broker requires an unvirtualized desktop process");
+        if (!stop_only && process_identity().integrity != SECURITY_MANDATORY_MEDIUM_RID)
+            throw std::runtime_error("broker requires normal desktop integrity");
         const auto stop = container_stop_event(instance);
         // Installers may signal this from an elevated process. Never open private
         // configuration or diagnostics files merely to stop an existing broker.

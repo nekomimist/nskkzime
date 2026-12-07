@@ -40,7 +40,7 @@ int wmain(int argc,wchar_t** argv) {
         NativeHandle stop(CreateEventW(nullptr,TRUE,FALSE,nullptr)); check(stop.valid(),"event");
         const auto ready=GetTickCount64()+15000;
         for (;;) {
-            try { check(inference_exchange(token,question,ready,stop.get()).candidates.front()==U"解答","pipe conversion"); break; }
+            try { check(inference_exchange(argv[1],token,question,ready,stop.get()).candidates.front()==U"解答","pipe conversion"); break; }
             catch (const InferenceFailure& failure) {
                 if (failure.status!=InferenceStatus::Unavailable || GetTickCount64()>=ready) throw;
                 check(WaitForSingleObject(server.process.get(),0)==WAIT_TIMEOUT,"model server exited before readiness"); Sleep(20);
@@ -56,7 +56,7 @@ int wmain(int argc,wchar_t** argv) {
             auto input=question; input.id=10+i; input.operation=InferenceOperation::Score;
             input.candidates={U"回答",U"解答",U"解凍"};
             if(i%2) input.left=U"冷凍食品を電子レンジで";
-            return inference_exchange(token,input,GetTickCount64()+5000,stop.get());
+            return inference_exchange(argv[1],token,input,GetTickCount64()+5000,stop.get());
         }));
         for(unsigned i=0;i<peers.size();++i) {
             const auto scored=peers[i].get(); const auto best=i%2 ? 2u : 1u;
@@ -64,8 +64,8 @@ int wmain(int argc,wchar_t** argv) {
         }
         // Disconnect an expensive request, then ensure the same context serves another request.
         auto lengthy=question; lengthy.operation=InferenceOperation::Score; lengthy.candidates.assign(32,std::u32string(100,U'あ'));
-        try { inference_exchange(token,lengthy,GetTickCount64()+20,stop.get()); } catch(const InferenceFailure&) {}
-        check(inference_exchange(token,question,GetTickCount64()+5000,stop.get()).candidates.front()==U"解答","pipe cancellation prevented recovery");
+        try { inference_exchange(argv[1],token,lengthy,GetTickCount64()+20,stop.get()); } catch(const InferenceFailure&) {}
+        check(inference_exchange(argv[1],token,question,GetTickCount64()+5000,stop.get()).candidates.front()==U"解答","pipe cancellation prevented recovery");
         check(WaitForSingleObject(server.process.get(),5000)==WAIT_OBJECT_0,"model helper failed to idle out");
         DWORD exit=1; GetExitCodeProcess(server.process.get(),&exit); check(exit==0,"model helper failed");
         std::cout<<"PASS real zenz conversion, scoring, cancellation, serialized context, parallel pipes and idle shutdown\n";

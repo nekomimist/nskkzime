@@ -1,4 +1,5 @@
 #include "nskkzime/compiled_dictionary.h"
+#include <cstring>
 #include <functional>
 #include <iostream>
 #include <random>
@@ -65,6 +66,20 @@ int main() {
                        packed->report().diagnostics == source->report().diagnostics,
                    "diagnostics changed");
          }},
+        {"per-reading-logical-text-limit",
+         [] {
+             // Each of these scopes fits. Widening the generic annotation by
+             // one unit still points inside the image, but exceeds the reading's budget.
+             const std::u32string note(SkkCandidateBudget::max_characters / 2 - 2, U'x');
+             const auto source = SkkDictionary::parse(U"かk /字;" + note + U"/\nかk /[く/次;" + note.substr(1) + U"/]/\n");
+             check(source->report().candidates == 2, "boundary input rejected");
+             const auto packed = CompiledDictionary::compile(*source);
+             same(open(packed)->lookup({U"か", 'k'}, U"く"), source->lookup({U"か", 'k'}, U"く"));
+             auto oversized = packed;
+             const auto first_candidate = 48 + 2 * 32;
+             put(oversized, first_candidate + 12, static_cast<std::uint32_t>(note.size() + 1));
+             rejects([&] { open(oversized); });
+         }},
         {"empty-and-owner-lifetime",
          [] {
              const auto packed = open(CompiledDictionary::compile(*SkkDictionary::parse(U";; empty\n")));
@@ -96,6 +111,29 @@ int main() {
              duplicate.replace(48 + 32, 32, image.substr(48, 32));
              rejects([&] { open(duplicate); });
              rejects([&] { CompiledDictionary dictionary(image, {}); });
+         }},
+        {"image-read-failure-during-validation-lookup-and-export", [&] {
+             auto owner = std::make_shared<const std::string>(image);
+             static const char* unreadable = nullptr;
+             const DictionaryImageView view(*owner, [](void* out, const void* address, std::size_t count) noexcept {
+                 const auto first = static_cast<const char*>(address);
+                 if (unreadable && first <= unreadable && unreadable < first + count) return false;
+                 std::memcpy(out, first, count);
+                 return true;
+             });
+             const CompiledDictionary dictionary(view, owner);
+             // Fail while fetching the last candidate, after earlier results exist.
+             // Locate カナ in the little-endian UTF-32 payload.
+             const auto offset = owner->find(std::string_view("\xab\x30\x00\x00\xca\x30\x00\x00", 8));
+             check(offset != owner->npos, "missing candidate in fixture");
+             unreadable = owner->data() + offset;
+             rejects([&] { CompiledDictionary broken(view, owner); });
+             check(dictionary.lookup({U"かな"}).empty(), "partial candidates survived an unreadable page");
+             same(source->lookup({U"よし"}), dictionary.lookup({U"よし"}));
+             std::string exported(view.size(), '\0');
+             rejects([&] { dictionary.image().read(0, exported.data(), exported.size()); });
+             unreadable = nullptr;
+             same(source->lookup({U"かな"}), dictionary.lookup({U"かな"}));
          }},
         {"bounded-mutation-fuzz",
          [&] {

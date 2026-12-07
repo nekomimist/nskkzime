@@ -10,22 +10,28 @@
 namespace nskkzime::windows {
 using Microsoft::WRL::ComPtr;
 InputPermission input_permission(ITfContext* context, ITfRange* range, TfEditCookie cookie) {
-    if (!context || !range) return InputPermission::Unknown;
+    if (!context || !range) return InputPermission::Unavailable;
     ComPtr<ITfReadOnlyProperty> property;
-    if (FAILED(context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property)) || !property) return InputPermission::Unknown;
+    const auto property_status = context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property);
+    if (property_status == E_NOTIMPL || property_status == S_FALSE) return InputPermission::Unsupported;
+    if (property_status != S_OK || !property) return InputPermission::Unavailable;
     VARIANT value; VariantInit(&value);
     const auto hr = property->GetValue(cookie, range, &value);
-    auto result = InputPermission::Unknown;
+    // GetValue(S_FALSE) also covers partial/mixed ranges, possibly including a password.
+    auto result = InputPermission::Unavailable;
     if (hr == S_OK && value.vt == VT_UNKNOWN && value.punkVal) {
         ComPtr<ITfInputScope> scope;
-        if (SUCCEEDED(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope)))) {
+        if (SUCCEEDED(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope))) && scope) {
             InputScope* values = nullptr; UINT count = 0;
             if (scope->GetInputScopes(&values, &count) == S_OK && count && values) {
                 result = InputPermission::Allowed;
                 for (UINT i = 0; i < count; ++i) {
-                    if (values[i] == IS_PASSWORD || values[i] == IS_PRIVATE || values[i] == IS_NUMERIC_PASSWORD ||
-                        values[i] == IS_NUMERIC_PIN || values[i] == IS_ALPHANUMERIC_PIN || values[i] == IS_ALPHANUMERIC_PIN_SET)
-                        result = InputPermission::Restricted;
+                    if (values[i] == IS_PRIVATE) result = InputPermission::Private;
+                    if (values[i] == IS_PASSWORD || values[i] == IS_NUMERIC_PASSWORD || values[i] == IS_NUMERIC_PIN ||
+                        values[i] == IS_ALPHANUMERIC_PIN || values[i] == IS_ALPHANUMERIC_PIN_SET) {
+                        result = InputPermission::Masked;
+                        break;
+                    }
                 }
             }
             CoTaskMemFree(values);
@@ -79,10 +85,10 @@ SurroundingText surrounding_text(ITfContext* context, ITfRange* target, TfEditCo
     SurroundingText result;
     result.permission = input_permission(context, target, cookie);
     const auto permitted = [allow_unknown_scope](InputPermission permission) {
-        return permission == InputPermission::Allowed || (allow_unknown_scope && permission == InputPermission::Unknown);
+        return permission == InputPermission::Allowed || (allow_unknown_scope && permission == InputPermission::Unsupported);
     };
     if (!context || !target || !permitted(result.permission)) return result;
-    result.contains_unknown_scope = result.permission == InputPermission::Unknown;
+    result.contains_unknown_scope = result.permission == InputPermission::Unsupported;
     std::array<ComPtr<ITfRange>, 2> ranges;
     std::array<LONG, 2> lengths{};
     for (std::size_t i = 0; i < ranges.size(); ++i) {
@@ -97,7 +103,7 @@ SurroundingText surrounding_text(ITfContext* context, ITfRange* target, TfEditCo
         if (lengths[i]) {
             const auto permission = input_permission(context, range.Get(), cookie);
             if (!permitted(permission)) return result;
-            result.contains_unknown_scope |= permission == InputPermission::Unknown;
+            result.contains_unknown_scope |= permission == InputPermission::Unsupported;
         }
     }
     std::array<std::u32string, 2> text;
@@ -125,8 +131,8 @@ std::wstring context_preview_status() {
     if (!preview.enabled) return L"文脈確認: オフ（本文を表示しません）";
     if (!preview.owner) return L"文脈確認: オン。入力欄でSpace変換すると前後の文脈を表示します。";
     const auto& text = preview.text;
-    if (text.permission == InputPermission::Restricted) return L"文脈確認: 保護された入力欄のため取得しません。";
-    if (text.permission == InputPermission::Unknown && !text.available) return L"文脈確認: 入力属性が不明、または周辺範囲を取得できないため文脈なしで動作します。";
+    if (text.permission == InputPermission::Private || text.permission == InputPermission::Masked) return L"文脈確認: 保護された入力欄のため取得しません。";
+    if (text.permission != InputPermission::Allowed && !text.available) return L"文脈確認: 入力属性が不明、または周辺範囲を取得できないため文脈なしで動作します。";
     if (!text.available) return L"文脈確認: 周辺範囲を安全に取得できません。文脈なしで動作します。";
     return L"文脈確認: 前 " + std::to_wstring(text.before.size()) + L"文字／後 " + std::to_wstring(text.after.size()) +
         L"文字\r\n前: 「" + display(text.before) + L"」\r\n後: 「" + display(text.after) + L"」";
