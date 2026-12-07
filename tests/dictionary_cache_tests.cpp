@@ -156,6 +156,20 @@ int wmain(int argc, wchar_t **argv) {
              check_word(disk);
              check(disk.use == DictionaryCacheUse::Disk && disk.file == artifact, "disk cache not reused");
          }},
+        {"streamed-source-keeps-v1-cache-key-and-rewinds-on-miss",
+         [&] {
+             const auto file = files.path(L"multi-chunk.skk"), root = files.directory(L"multi-chunk-cache");
+             write_file_atomic(file, ";" + std::string(70000, 'x') + "\nmark /last/\n");
+             const auto created = load_cached_dictionary(file, root);
+             // Precomputed v1 name for the exact source above with auto encoding.
+             check(created.use == DictionaryCacheUse::Created && created.file.filename() ==
+                       L"b003eb85e5a163f2893f68f7d3954009ee2972ead361f7b7dff063c19265e189-0-v1.bin",
+                   "streaming changed the cache key");
+             const auto hit = load_cached_dictionary(file, root);
+             const auto words = hit.dictionary->lookup({U"mark"});
+             check(hit.use == DictionaryCacheUse::Disk && words.size() == 1 && words.front().text == U"last",
+                   "source was not fully parsed after hashing");
+         }},
         {"concurrent-processes-build-once",
          [&] {
              const auto root = files.directory(L"concurrent"), one = files.path(L"one.txt"),

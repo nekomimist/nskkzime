@@ -48,19 +48,24 @@ struct DiskFile {
              "dictionary/cache file exceeds limit");
         size = static_cast<std::size_t>(length.QuadPart);
     }
+    void read_next(void* destination, std::size_t length) const {
+        auto* bytes = static_cast<unsigned char*>(destination);
+        while (length) {
+            DWORD done = 0;
+            const auto amount = static_cast<DWORD>((std::min)(length, std::size_t{1024 * 1024}));
+            need(ReadFile(handle.get(), bytes, amount, &done, nullptr) && done, "dictionary/cache file read failed");
+            bytes += done;
+            length -= done;
+        }
+    }
+    std::string read_all() const {
+        need(SetFilePointerEx(handle.get(), {}, nullptr, FILE_BEGIN) != 0, "cannot rewind dictionary/cache file");
+        std::string bytes(size, '\0');
+        read_next(bytes.data(), bytes.size());
+        return bytes;
+    }
     ~DiskFile() { if (view) UnmapViewOfFile(view); }
 };
-std::string read_bytes(const DiskFile& file) {
-    std::string bytes(file.size, '\0');
-    for (std::size_t offset = 0; offset < bytes.size();) {
-        DWORD done = 0;
-        const auto amount = static_cast<DWORD>((std::min)(bytes.size() - offset, std::size_t{1024 * 1024}));
-        need(ReadFile(file.handle.get(), bytes.data() + offset, amount, &done, nullptr) && done,
-             "dictionary/cache file read failed");
-        offset += done;
-    }
-    return bytes;
-}
 #ifdef _MSC_VER
 bool on_fixed_volume(HANDLE file) {
     // Identify the volume of the opened file, including through junctions.
@@ -112,16 +117,16 @@ struct BuildLock {
             UnlockFileEx(file.get(), 0, 1, 0, &position);
     }
 };
-Digest payload_digest(DictionaryImageView payload) {
+template<class Reader> Digest hash_chunks(std::size_t size, Reader read) {
     struct HashHandle {
         BCRYPT_HASH_HANDLE handle = nullptr;
         ~HashHandle() { if (handle) BCryptDestroyHash(handle); }
     } hash;
     need(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash.handle, nullptr, 0, nullptr, 0, 0) >= 0, "cache hash failed");
     std::array<unsigned char, 32768> buffer;
-    for (std::size_t offset = 0; offset < payload.size();) {
-        const auto count = (std::min)(payload.size() - offset, buffer.size());
-        payload.read(offset, buffer.data(), count);
+    for (std::size_t offset = 0; offset < size;) {
+        const auto count = (std::min)(size - offset, buffer.size());
+        read(offset, buffer.data(), count);
         need(BCryptHashData(hash.handle, buffer.data(), static_cast<ULONG>(count), 0) >= 0, "cache hash failed");
         offset += count;
     }
@@ -139,7 +144,9 @@ auto checked_image(DictionaryImageView image, const Digest& source, std::shared_
         length |= static_cast<std::uint64_t>(header[72 + i]) << (i * 8);
     const auto payload = image.substr(envelope);
     need(length <= compiled_dictionary_limit && length == payload.size(), "cache length mismatch");
-    const auto digest = payload_digest(payload);
+    const auto digest = hash_chunks(payload.size(), [&](std::size_t offset, void* buffer, std::size_t count) {
+        payload.read(offset, buffer, count);
+    });
     need(!std::memcmp(header.data() + 40, digest.data(), 32), "cache checksum mismatch");
     return std::make_shared<CompiledDictionary>(payload, std::move(owner));
 }
@@ -155,7 +162,7 @@ auto open_image(const std::filesystem::path& path, const Digest& digest) {
             return checked_image(DictionaryImageView({file->view, file->size}, copy_mapped_bytes), digest, file);
     }
 #endif
-    auto bytes = std::make_shared<const std::string>(read_bytes(*file));
+    auto bytes = std::make_shared<const std::string>(file->read_all());
     return checked_image(DictionaryImageView(*bytes), digest, bytes);
 }
 bool owned_file(std::wstring_view name) {
@@ -198,7 +205,9 @@ void prune(const std::filesystem::path &root, const std::filesystem::path &keep)
 } // namespace
 CachedDictionary load_cached_dictionary(const std::filesystem::path &source, const std::filesystem::path &root,
                                         DictionaryEncoding encoding) {
-    const auto bytes = read_bytes(DiskFile(source, source_limit));
+    // Keep this deny-write handle through lookup and any parse. Replacing the
+    // source path during a cache build must not pair a new file with the old digest.
+    const DiskFile source_file(source, source_limit);
     std::shared_ptr<const SkkDictionary> parsed;
     std::exception_ptr parse_error;
     auto parse = [&] {
@@ -206,7 +215,7 @@ CachedDictionary load_cached_dictionary(const std::filesystem::path &source, con
             std::rethrow_exception(parse_error);
         if (!parsed)
             try {
-                parsed = SkkDictionary::parse_bytes(bytes, encoding);
+                parsed = SkkDictionary::parse_bytes(source_file.read_all(), encoding);
             } catch (...) {
                 parse_error = std::current_exception();
                 throw;
@@ -215,7 +224,9 @@ CachedDictionary load_cached_dictionary(const std::filesystem::path &source, con
     };
     std::filesystem::path destination;
     try {
-        const auto source_digest = hash(bytes);
+        const auto source_digest = hash_chunks(source_file.size, [&](std::size_t, void* buffer, std::size_t count) {
+            source_file.read_next(buffer, count);
+        });
         std::string identity(reinterpret_cast<const char *>(source_digest.data()), source_digest.size());
         identity += static_cast<char>(encoding);
         identity += "nskkzime-cache-v1";
