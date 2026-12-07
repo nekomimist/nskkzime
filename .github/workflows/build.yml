@@ -32,6 +32,10 @@ jobs:
       - name: Test desktop input at medium integrity
         if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
         run: |
+          # The medium test host grants its two temporary AppContainers execute access to this fixture.
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          icacls.exe '.\out\build\windows-x64-zenz\Release\app_container_tests.exe' /grant "*${sid}:(WDAC)"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $launcher = '.\out\build\windows-x64-zenz\Release\run_medium_tests.exe'
           $ctest = (Get-Command ctest.exe).Source
           foreach ($preset in 'release-x86', 'release') {
