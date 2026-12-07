@@ -97,6 +97,16 @@ int main(int argc, char** argv) {
             texts(annotated->lookup({U"か", 'k'}, U"く"), {U"一"});
             require(annotated->report().malformed_lines == 1, "scoped annotation budget");
         }},
+        {"merge/numeric-lookup-duplicates-do-not-consume-budget", [] {
+            const std::u32string note(SkkCandidateBudget::max_characters / 2, U'a');
+            const auto first = SkkDictionary::parse(U"# /#2;" + note + U"/\n");
+            const auto second = SkkDictionary::parse(U"# /#2;" + note + U"/last/\n");
+            const DictionarySet dict({first, second});
+            const LookupKey keys[] = {{U"99"}, {U"#"}};
+            const auto result = dict.lookup_many(keys);
+            require(result.size() == 2 && result.front().candidate.annotation == note &&
+                    result.back().candidate.text == U"last", "duplicate hid the lower-priority unique spelling");
+        }},
         {"parser/duplicate-entries-first-annotation-wins", [] {
             auto d = SkkDictionary::parse(U"かな /仮名;先/仮名;後/\nかな /仮名/かな/\n");
             auto list = d->lookup({U"かな"}); texts(list, {U"仮名", U"かな"});

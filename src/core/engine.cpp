@@ -2,6 +2,7 @@
 #include "nskkzime/numeric.h"
 #include <algorithm>
 #include <array>
+#include <set>
 #include <stdexcept>
 #include <utility>
 #include <unordered_set>
@@ -268,20 +269,7 @@ void Engine::convert(Result& result) {
     // A worker can publish a snapshot between lookup and the delivery check.
     if (refresh) stored = lookup_candidates();
     std::vector<Candidate> found_candidates;
-    found_candidates.reserve(stored.size());
-    const auto add = [&](const LookupKey& key, Candidate candidate) {
-        const auto raw = candidate.text;
-        bool converted = false;
-        if (candidate.source == CandidateSource::Dictionary) {
-            const auto expanded = expand_numeric(raw, numeric.numbers);
-            if (!expanded || expanded->text.empty()) return;
-            candidate.text = expanded->text; converted = expanded->converted;
-        }
-        if (converted || key != lookup)
-            candidate.origin = CandidateOrigin{key, converted ? numeric.key : lookup, raw};
-        if (std::none_of(found_candidates.begin(), found_candidates.end(),
-            [&](const Candidate& item) { return item.text == candidate.text; })) found_candidates.push_back(std::move(candidate));
-    };
+    found_candidates.reserve(std::min(stored.size(), SkkCandidateBudget::max_candidates));
     if (numeric.numbers.empty()) {
         for (const auto& item : registered_)
             if (item.key == lookup && item.okuri == input_.okuri) found_candidates.push_back(item.candidate);
@@ -290,10 +278,35 @@ void Engine::convert(Result& result) {
             if (std::none_of(found_candidates.begin(), found_candidates.begin() + static_cast<std::ptrdiff_t>(cached_count),
                 [&](const Candidate& item) { return item.text == found.candidate.text; })) found_candidates.push_back(std::move(found.candidate));
     } else {
+        SkkCandidateBudget display_budget;
+        std::set<std::u32string> displayed;
+        bool full = false;
+        const auto add = [&](const LookupKey& key, Candidate candidate) {
+            if (full) return;
+            auto raw = std::move(candidate.text);
+            bool converted = false;
+            if (candidate.source == CandidateSource::Dictionary) {
+                auto expanded = expand_numeric(raw, numeric.numbers);
+                if (!expanded || expanded->text.empty()) return;
+                candidate.text = std::move(expanded->text);
+                converted = expanded->converted;
+            } else candidate.text = raw;
+            if (!displayed.insert(candidate.text).second) return;
+            if (!display_budget.add(1, lookup.reading.size() + input_.okuri.size() + candidate.text.size() + candidate.annotation.size())) {
+                full = true;
+                return;
+            }
+            if (converted || key != lookup)
+                candidate.origin = CandidateOrigin{key, converted ? numeric.key : lookup, std::move(raw)};
+            found_candidates.push_back(std::move(candidate));
+        };
         for (const auto& key : keys)
             for (const auto& item : registered_)
                 if (item.key == key && item.okuri == input_.okuri) add(key, item.candidate);
-        for (auto& found : stored) add(found.key, std::move(found.candidate));
+        for (auto& found : stored) {
+            if (full) break;
+            add(found.key, std::move(found.candidate));
+        }
     }
     input_.candidates = found_candidates.empty() ? nullptr :
         std::make_shared<const std::vector<Candidate>>(std::move(found_candidates));

@@ -372,8 +372,12 @@ std::vector<Candidate> DictionarySet::lookup(const LookupKey& key, std::u32strin
 std::vector<LookupCandidate> DictionarySet::lookup_many(std::span<const LookupKey> keys, std::u32string_view okuri) const {
     std::vector<LookupCandidate> result;
     SkkCandidateBudget budget;
+    // Keep the first source for each raw identity. Exact and normalized keys
+    // remain distinct until numeric expansion determines their displayed text.
+    std::set<std::pair<LookupKey, std::u32string>> known;
     for (const auto& dictionary : dictionaries_) {
         for (auto& item : dictionary->lookup_many(keys, okuri)) {
+            if (!known.emplace(item.key, item.candidate.text).second) continue;
             if (!budget.add(1, item.key.reading.size() + okuri.size() + item.candidate.text.size() + item.candidate.annotation.size()))
                 return result;
             result.push_back(std::move(item));

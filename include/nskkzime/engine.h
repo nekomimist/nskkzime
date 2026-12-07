@@ -14,6 +14,17 @@ enum class Stage { Direct, Reading, Okuri, Selecting, Registering };
 enum class KeyCode { Character, Space, Enter, Backspace, Cancel, Hiragana, PageDown, PageUp, SelectCandidate, ForgetCandidate };
 inline constexpr std::size_t candidate_page_size = 7;
 inline constexpr std::size_t max_composition_chars = 1024;
+// Bound both rows and their expanded text, including repeated keys in candidate IDs.
+struct SkkCandidateBudget {
+    static constexpr std::size_t max_candidates = 1024, max_characters = 65536;
+    std::size_t candidates = 0, characters = 0;
+    bool add(std::size_t rows, std::size_t chars) {
+        if (rows > max_candidates - candidates || chars > max_characters - characters) return false;
+        candidates += rows;
+        characters += chars;
+        return true;
+    }
+};
 struct Key {
     KeyCode code = KeyCode::Character;
     char character = 0;

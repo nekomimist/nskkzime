@@ -85,6 +85,24 @@ int main() {
             engine.handle({KeyCode::Cancel});
             require(engine.composition_text().empty(), "cancel failed at limit");
         }},
+        {"conversion/numeric-budget-after-expansion", [] {
+            auto dictionary = std::make_shared<MemoryDictionary>();
+            std::vector<Candidate> templates;
+            const std::size_t digits = 512;
+            const auto expected = SkkCandidateBudget::max_characters / (digits + digits + 1);
+            for (std::size_t i = 0; i <= expected; ++i)
+                templates.push_back({std::to_string(i), U"#0" + std::u32string(1, static_cast<char32_t>(U'一' + i)), {}});
+            dictionary->add({U"#"}, templates);
+            Engine engine(dictionary);
+            engine.handle({KeyCode::Character, '/'});
+            for (std::size_t i = 0; i < digits; ++i) engine.handle({KeyCode::Character, '9'});
+            engine.handle({KeyCode::Space});
+            require(engine.candidates().size() == expected, "expanded candidates exceeded the per-reading budget");
+            require(engine.candidates().back().id == templates[expected - 1].id, "priority changed at budget boundary");
+            const auto chosen = engine.handle({KeyCode::SelectCandidate, 0, expected - 1});
+            require(chosen.learning && chosen.learning->key == LookupKey{U"#"} &&
+                    chosen.learning->candidate.text == templates[expected - 1].text, "bounded selection lost raw numeric provenance");
+        }},
         {"input/idle-special-keys-pass-through", [] {
             Session s; for (auto key : {KeyCode::Enter, KeyCode::Backspace, KeyCode::Cancel, KeyCode::Space})
                 require(!s.key({key}).consumed, "idle key must pass through");
