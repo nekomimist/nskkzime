@@ -13,6 +13,7 @@ enum class Mode { Hiragana, Katakana, Latin, FullWidthLatin };
 enum class Stage { Direct, Reading, Okuri, Selecting, Registering };
 enum class KeyCode { Character, Space, Enter, Backspace, Cancel, Hiragana, PageDown, PageUp, SelectCandidate, ForgetCandidate };
 inline constexpr std::size_t candidate_page_size = 7;
+inline constexpr std::size_t max_composition_chars = 1024;
 struct Key {
     KeyCode code = KeyCode::Character;
     char character = 0;
@@ -187,7 +188,6 @@ private:
     void handle_character(char, Result&);
     bool handle_mode_command(char, Result&);
     void handle_kana_command(Result&);
-    char normalize_shifted_character(char, Result&);
     void push_romaji(char, Result&);
     Result handle_registration(Key);
     Result handle_forgetting(Key);
