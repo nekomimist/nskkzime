@@ -135,7 +135,7 @@ int wmain(int argc, wchar_t **argv) {
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     int failed = 0;
     const std::vector<std::pair<const char *, std::function<void()>>> cases = {
-        {"build-share-across-processes-reopen-from-disk",
+        {"reuse-compiled-cache-across-processes",
          [&] {
              const auto root = files.directory(L"shared");
              std::filesystem::path artifact;
@@ -146,11 +146,11 @@ int wmain(int argc, wchar_t **argv) {
                  artifact = first.file;
                  const auto second = load_cached_dictionary(source, root);
                  check_word(second);
-                 check(second.use == DictionaryCacheUse::Shared, "section not reused");
+                 check(second.use == DictionaryCacheUse::Disk, "disk cache not reused");
                  const auto out = files.path(L"shared-result.txt");
                  Child child(self, source, root, out);
                  child.wait();
-                 check(number(out) == static_cast<int>(DictionaryCacheUse::Shared), "child did not share section");
+                 check(number(out) == static_cast<int>(DictionaryCacheUse::Disk), "child did not reuse disk cache");
              }
              const auto disk = load_cached_dictionary(source, root);
              check_word(disk);
@@ -194,8 +194,9 @@ int wmain(int argc, wchar_t **argv) {
              {
                  const auto value = load_cached_dictionary(file, root);
                  artifact = value.file;
+                 write_file_atomic(artifact, "damaged");
+                 check_word(value); // A live lookup owns its validated bytes.
              }
-             write_file_atomic(artifact, "damaged");
              {
                  const auto rebuilt = load_cached_dictionary(file, root);
                  check_word(rebuilt);

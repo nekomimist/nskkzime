@@ -1,7 +1,7 @@
 #pragma once
 #include "nskkzime/dictionary.h"
 namespace nskkzime::windows {
-enum class DictionaryCacheUse { Shared, Disk, Created, Fallback };
+enum class DictionaryCacheUse { Disk, Created, Fallback };
 struct CachedDictionary {
     std::shared_ptr<const Dictionary> dictionary;
     DictionaryReport report;
