@@ -48,10 +48,24 @@ int main() {
         config.settings.dictionaries = {files.root / "missing.skk", first, second};
         config.settings.off_key_exclusions = {L"Code.exe", L"WindowsTerminal.exe"};
         config.settings.startup_ime_off = true;
+        config.settings.zenz.enabled = true;
+        config.settings.zenz.model = files.root / "model.gguf";
+        config.settings.zenz.server = files.root / "configured.exe";
+        config.settings.zenz.log_input = true;
+        config.settings.zenz.log_directory = files.root;
+        config.settings.tsf_log.enabled = true;
+        config.settings.tsf_log.directory = files.root;
         config.settings.ui.font = L"ＭＳ ゴシック";
         config.settings.ui.show_input_mode = true; config.settings.ui.input_mode_duration_ms = 1250;
         const auto partial = build_broker_snapshot(config, dictionary_configuration_id(config));
         const auto response = decode(partial);
+        const auto normal = response.client_settings(false), privileged = response.client_settings(true);
+        check(normal.learning && normal.zenz.enabled && normal.zenz.log_input && normal.tsf_log.enabled,
+            "ordinary host lost its personalization settings");
+        check(!privileged.learning && !privileged.zenz.enabled && privileged.zenz.server.empty() &&
+            !privileged.zenz.log_input && !privileged.tsf_log.enabled &&
+            privileged.dictionaries == normal.dictionaries && privileged.ui.font == normal.ui.font,
+            "privileged host did not retain only its read-only conversion settings");
         check(parse_settings(response.settings).startup_ime_off, "startup mode not transferred to container");
         check(parse_settings(response.settings).ui.font == config.settings.ui.font, "UI font not transferred to container");
         check(parse_settings(response.settings).ui.show_input_mode &&

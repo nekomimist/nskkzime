@@ -49,13 +49,13 @@ struct Session {
 };
 }
 int wmain(int argc,wchar_t** argv) {
-    if(argc!=2)return 2;
+    if(argc!=1)return 2;
     const auto id=learning_client_id();
     const auto root=std::filesystem::current_path()/("tsf-policy-"+id);std::filesystem::create_directory(root);
     const auto config=root/L"settings.ini", dictionary=root/L"dictionary.skk", user=root/L"user-dictionary.nskkdb";
     const auto log_directory = root / L"input-logs";
     {std::ofstream file(dictionary,std::ios::binary);file<<"かいとう /回答;元一/解答;元二/解凍;元三/\nありがとうございます /元一;辞書/元二/\nかk /書;文章/描;絵/\nかどう /稼動/稼働/\nこうどう /行動/公道/\nきどう /起動/軌道/\n";}
-    AppSettings settings{{dictionary},false};settings.zenz={true,root/L"fixture.gguf",argv[1],4,1500}; settings.zenz.policy.rerank=true;
+    AppSettings settings{{dictionary},false};settings.zenz={true,root/L"fixture.gguf",std::filesystem::absolute(argv[0]),4,1500}; settings.zenz.policy.rerank=true;
     settings.zenz.policy.rerank_wait_ms=0; // Most cases below exercise the asynchronous path; the wait is tested separately.
     save_settings(config,settings);
     SetEnvironmentVariableW(L"NSKKZIME_CONFIG",config.c_str());
@@ -73,7 +73,7 @@ int wmain(int argc,wchar_t** argv) {
     BYTE previous[256]{};GetKeyboardState(previous);CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);int result=1;
     try {
         NativeHandle stop(CreateEventW(nullptr,TRUE,FALSE,nullptr)); const auto ready=GetTickCount64()+3000;
-        for(;;) try {inference_exchange(token,{1,U"あ"},ready,stop.get());break;} catch(const InferenceFailure& failure) {if(failure.status!=InferenceStatus::Unavailable||GetTickCount64()>=ready)throw;Sleep(10);}
+        for(;;) try {inference_exchange(settings.zenz.server,token,{1,U"あ"},ready,stop.get());break;} catch(const InferenceFailure& failure) {if(failure.status!=InferenceStatus::Unavailable||GetTickCount64()>=ready)throw;Sleep(10);}
         {Session s;s.start();check(s.context->doc->text==L"前回答後","dictionary was not shown immediately");s.complete();check(s.context->doc->text==L"前解答後","score promotion not applied");
          BSTR text=nullptr;s.list()->GetString(1,&text);check(text&&std::wstring_view(text)==L"回答","remaining dictionary order changed");SysFreeString(text);}
         {Session s;s.transitory();s.start();s.complete();

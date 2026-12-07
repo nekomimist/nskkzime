@@ -20,6 +20,17 @@ ByteWriter bootstrap_header(const BrokerBootstrap& value, std::size_t count) {
     return w;
 }
 }
+AppSettings BrokerBootstrap::client_settings(bool privileged) const {
+    auto result = parse_settings(settings);
+    // A privileged host consumes conversion data only. Keep its input and
+    // document diagnostics out of the ordinary user's files and processes.
+    if (privileged) {
+        result.learning = false;
+        result.zenz = {};
+        result.tsf_log = {};
+    }
+    return result;
+}
 BrokerBootstrap decode_broker_bootstrap(std::string bytes) {
     BrokerBootstrap value;
     value.frame = std::make_shared<const std::string>(std::move(bytes));

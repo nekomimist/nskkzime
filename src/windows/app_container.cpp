@@ -85,7 +85,7 @@ DWORD check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
     need(identity.user == expected.user && identity.session == expected.session);
     if (server) need(identity.container == expected.container);
     else {
-        need(identity.container.empty());
+        need(identity.container.empty() && identity.integrity == SECURITY_MANDATORY_MEDIUM_RID);
         std::wstring path(32768, L'\0'); DWORD size = static_cast<DWORD>(path.size());
         native_need(QueryFullProcessImageNameW(process.get(), PROCESS_NAME_NATIVE, path.data(), &size) != FALSE); path.resize(size);
         const auto wanted = container_broker_image_path();
@@ -107,6 +107,10 @@ ProcessIdentity process_identity(HANDLE process) {
     ProcessIdentity result;
     const auto user = token_info(token.get(), TokenUser); result.user = sid_text(reinterpret_cast<const TOKEN_USER*>(user.data())->User.Sid);
     const auto session = token_info(token.get(), TokenSessionId); result.session = *reinterpret_cast<const DWORD*>(session.data());
+    const auto label = token_info(token.get(), TokenIntegrityLevel);
+    const auto sid = reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(label.data())->Label.Sid;
+    need(IsValidSid(sid) && *GetSidSubAuthorityCount(sid) != 0);
+    result.integrity = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
     const auto container = token_info(token.get(), TokenIsAppContainer);
     if (*reinterpret_cast<const DWORD*>(container.data())) {
         const auto info = token_info(token.get(), TokenAppContainerSid);
@@ -115,6 +119,10 @@ ProcessIdentity process_identity(HANDLE process) {
     return result;
 }
 bool in_app_container() { static const bool value = !process_identity().container.empty(); return value; }
+bool privileged_host() {
+    static const bool value = process_identity().integrity > SECURITY_MANDATORY_MEDIUM_RID;
+    return value;
+}
 bool redirected_data_context() {
     UINT32 size = 0;
     if (GetCurrentPackageFullName(&size, nullptr) != APPMODEL_ERROR_NO_PACKAGE) return true;
@@ -138,7 +146,7 @@ bool redirected_data_context() {
     return CompareStringOrdinal(opened.data(), static_cast<int>(opened.size()), file.c_str(), -1, TRUE) != CSTR_EQUAL;
 }
 bool uses_data_broker() {
-    if (in_app_container()) return true;
+    if (in_app_container() || privileged_host()) return true;
     // An explicit configuration file remains private to its host.
     if (GetEnvironmentVariableW(L"NSKKZIME_CONFIG", nullptr, 0)) return false;
     static const bool redirected = redirected_data_context();

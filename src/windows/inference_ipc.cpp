@@ -1,4 +1,5 @@
 #include "inference_ipc.h"
+#include "app_container.h"
 #include "cpu_requirements.h"
 #include <algorithm>
 #include <atomic>
@@ -13,11 +14,29 @@ InferenceStatus status(const PipeFailure& failure) {
     if (failure.reason == PipeError::Cancelled) return InferenceStatus::Cancelled;
     return InferenceStatus::Unavailable;
 }
-void check_peer(HANDLE pipe, bool server) {
+void check_peer(HANDLE pipe, const std::filesystem::path* expected_server) {
     ULONG pid = 0;
-    need((server ? GetNamedPipeClientProcessId(pipe, &pid) : GetNamedPipeServerProcessId(pipe, &pid)) != 0);
-    NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)); need(process.valid());
-    need(user_sid(process.get()) == user_sid());
+    need((expected_server ? GetNamedPipeServerProcessId(pipe, &pid) : GetNamedPipeClientProcessId(pipe, &pid)) != 0, InferenceStatus::InvalidResponse);
+    NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid));
+    need(process.valid(), InferenceStatus::InvalidResponse);
+    const auto self = process_identity(), peer = process_identity(process.get());
+    need(self.user == peer.user && self.session == peer.session && self.integrity == peer.integrity &&
+         self.container.empty() && peer.container.empty(), InferenceStatus::InvalidResponse);
+    if (!expected_server) return;
+
+    // Resolve the configured installation path and compare native image paths
+    // before sending any reading, surrounding text or candidates.
+    NativeHandle file(CreateFileW(expected_server->c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    need(file.valid(), InferenceStatus::InvalidResponse);
+    std::wstring expected(32768, L'\0'), actual(32768, L'\0');
+    const auto expected_size = GetFinalPathNameByHandleW(file.get(), expected.data(), static_cast<DWORD>(expected.size()), VOLUME_NAME_NT);
+    need(expected_size && expected_size < expected.size(), InferenceStatus::InvalidResponse);
+    expected.resize(expected_size);
+    DWORD actual_size = static_cast<DWORD>(actual.size());
+    need(QueryFullProcessImageNameW(process.get(), PROCESS_NAME_NATIVE, actual.data(), &actual_size) != FALSE, InferenceStatus::InvalidResponse);
+    actual.resize(actual_size);
+    need(actual == expected, InferenceStatus::InvalidResponse);
 }
 void check_cancel(HANDLE cancel) { need(WaitForSingleObject(cancel, 0) != WAIT_OBJECT_0, InferenceStatus::Cancelled); }
 NativeHandle launch_hidden(const std::filesystem::path& program, std::wstring command) {
@@ -30,22 +49,24 @@ NativeHandle launch_hidden(const std::filesystem::path& program, std::wstring co
 std::wstring inference_pipe_name(std::wstring_view token) {
     need(!token.empty() && token.size() <= 64);
     for (const auto ch : token) need((ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9') || ch == L'-');
-    return L"\\\\.\\pipe\\nkkz-ime-v2-" + user_sid() + L"-" + std::wstring(token);
+    const auto identity = process_identity();
+    return L"\\\\.\\pipe\\nkkz-ime-v3-" + identity.user + L"-" + std::to_wstring(identity.session) + L"-" + std::wstring(token);
 }
 NativeHandle claim_inference_server(std::wstring_view token) {
     (void)inference_pipe_name(token);
     SecurityDescriptor descriptor(owner_only_sddl(user_sid()));
-    const auto name = L"Local\\nkkz-ime-start-v2-" + user_sid() + L"-" + std::wstring(token);
+    const auto name = L"Local\\nkkz-ime-start-v3-" + user_sid() + L"-" + std::wstring(token);
     NativeHandle claim(CreateEventW(descriptor.attributes(), TRUE, FALSE, name.c_str()));
     const auto error = GetLastError(); need(claim.valid());
     if (error == ERROR_ALREADY_EXISTS) return NativeHandle{};
     return claim; // A named event is just a lifetime marker; no thread-owned lock.
 }
-InferenceResponse inference_exchange(std::wstring_view token, const InferenceRequest& request, ULONGLONG deadline, HANDLE cancel) {
+InferenceResponse inference_exchange(const std::filesystem::path& server, std::wstring_view token, const InferenceRequest& request, ULONGLONG deadline, HANDLE cancel) {
+    need(server.is_absolute(), InferenceStatus::InvalidResponse);
     const auto name = inference_pipe_name(token);
     try {
         const auto pipe = open_pipe(name, deadline, cancel);
-        check_peer(pipe.get(), false);
+        check_peer(pipe.get(), &server);
         send_frame(pipe.get(), encode_request(request), inference_max_line, deadline, cancel);
         const auto response = receive_frame(pipe.get(), inference_max_line, deadline, cancel);
         send_receipt(pipe.get(), deadline, cancel);
@@ -54,11 +75,11 @@ InferenceResponse inference_exchange(std::wstring_view token, const InferenceReq
     catch (const PipeFailure& failure) { throw InferenceFailure(status(failure)); }
     catch (...) { throw InferenceFailure(InferenceStatus::InvalidResponse); }
 }
-InferenceResponse inference_exchange_launching(std::wstring_view token, const InferenceRequest& request, ULONGLONG deadline, HANDLE cancel,
+InferenceResponse inference_exchange_launching(const std::filesystem::path& server, std::wstring_view token, const InferenceRequest& request, ULONGLONG deadline, HANDLE cancel,
     const InferenceLauncher& launch, DWORD idle_ms) {
     std::optional<NativeHandle> process;
     for (;;) {
-        try { return inference_exchange(token, request, deadline, cancel); }
+        try { return inference_exchange(server, token, request, deadline, cancel); }
         catch (const InferenceFailure& failure) { if (failure.status != InferenceStatus::Unavailable || !launch) throw; }
         const auto now = GetTickCount64(); need(now < deadline, InferenceStatus::Timeout);
         if (!process) { check_cancel(cancel); process.emplace(launch(idle_ms)); }
@@ -88,6 +109,9 @@ NativeHandle launch_zenz_server(const std::filesystem::path& program, const std:
         if (deadline) need(GetTickCount64() < deadline, InferenceStatus::Timeout);
     };
     check_launch();
+    // The executable and model are selected by per-user settings. Never
+    // inspect or start them on behalf of a more privileged host or broker.
+    need(process_identity().integrity <= SECURITY_MANDATORY_MEDIUM_RID);
     inference_pipe_name(token);
     for (const auto& path : {program,model}) need(path.is_absolute() && !path.filename().empty() && path.native().find_first_of(L"\"\r\n") == std::wstring::npos);
     need(threads >= 1 && threads <= 64 && timeout_ms >= 1 && timeout_ms <= 10000 && idle_ms >= 100 && idle_ms <= inference_max_idle_ms);
@@ -136,7 +160,7 @@ int serve_inference(std::wstring_view token, const InferenceHandler& handler, DW
                         need(completed != 0,InferenceStatus::Timeout); break;
                     }
                 }
-                check_peer(pipe, true); activity = GetTickCount64();
+                check_peer(pipe, nullptr); activity = GetTickCount64();
                 const auto request = decode_request(receive_frame(pipe, inference_max_line, GetTickCount64() + 1000, stop.get()));
                 const auto deadline = GetTickCount64()+timeout_ms;
                 auto cancelled = [&] {

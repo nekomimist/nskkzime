@@ -10,9 +10,9 @@ struct RuntimeConfiguration;
 struct ContainerConfiguration;
 struct InferenceConfig {
     std::wstring token;
-    std::filesystem::path server; // Empty: connect only. Always an explicit executable path.
+    std::filesystem::path server; // Expected executable for every direct connection.
     DWORD timeout_ms = 1000;
-    std::filesystem::path model;
+    std::filesystem::path model; // Empty: connect only.
     unsigned int threads = 4;
     DWORD idle_ms = 10000; // Server lifetime without requests; saved zenz settings use a longer default.
     InferencePolicy policy;

@@ -105,7 +105,7 @@ struct Broker {
                 return launch_zenz_server(settings->server, settings->model, settings->token, settings->threads,
                     (std::max)(settings->timeout_ms, static_cast<DWORD>(settings->policy.score_timeout_ms)), idle, deadline, cancel.get());
             };
-            try { return encode_response(inference_exchange_launching(settings->token, request, deadline, cancel.get(), launch, settings->idle_ms)); }
+            try { return encode_response(inference_exchange_launching(settings->server, settings->token, request, deadline, cancel.get(), launch, settings->idle_ms)); }
             catch (const InferenceFailure& failure) {
                 // Only cancelled() sets the event: the client closed, or the broker stops or gives up.
                 if (failure.status == InferenceStatus::Cancelled) throw ContainerFailure(ContainerReason::Cancelled);
@@ -144,6 +144,8 @@ int wmain(int argc, wchar_t** argv) {
         }
         if (in_app_container()) throw std::runtime_error("broker requires a desktop process");
         if (!explicit_config && redirected_data_context()) throw std::runtime_error("broker requires an unvirtualized desktop process");
+        if (!stop_only && process_identity().integrity != SECURITY_MANDATORY_MEDIUM_RID)
+            throw std::runtime_error("broker requires normal desktop integrity");
         const auto stop = container_stop_event(instance);
         // Installers may signal this from an elevated process. Never open private
         // configuration or diagnostics files merely to stop an existing broker.

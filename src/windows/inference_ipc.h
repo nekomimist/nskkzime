@@ -16,7 +16,7 @@ struct InferenceFailure : std::runtime_error {
 std::wstring inference_pipe_name(std::wstring_view token);
 // Hold through model load and server lifetime; invalid means another starter owns it.
 NativeHandle claim_inference_server(std::wstring_view token);
-InferenceResponse inference_exchange(std::wstring_view token, const InferenceRequest&, ULONGLONG deadline, HANDLE cancel);
+InferenceResponse inference_exchange(const std::filesystem::path& server, std::wstring_view token, const InferenceRequest&, ULONGLONG deadline, HANDLE cancel);
 NativeHandle launch_dummy_server(const std::filesystem::path&, std::wstring_view token, DWORD delay_ms = 150, DWORD idle_ms = 10000);
 NativeHandle launch_zenz_server(const std::filesystem::path& program, const std::filesystem::path& model,
     std::wstring_view token, unsigned threads = 4, DWORD timeout_ms = 1000, DWORD idle_ms = 10000,
@@ -25,7 +25,7 @@ int serve_dummy_inference(std::wstring_view token, DWORD delay_ms, DWORD idle_ms
 inline constexpr DWORD inference_max_idle_ms = 86'400'000;
 using InferenceLauncher = std::function<NativeHandle(DWORD idle_ms)>;
 // inference_exchange that launches the server once while it is unavailable, until the deadline.
-InferenceResponse inference_exchange_launching(std::wstring_view token, const InferenceRequest&, ULONGLONG deadline, HANDLE cancel,
+InferenceResponse inference_exchange_launching(const std::filesystem::path& server, std::wstring_view token, const InferenceRequest&, ULONGLONG deadline, HANDLE cancel,
     const InferenceLauncher&, DWORD idle_ms);
 using InferenceHandler = std::function<InferenceResponse(const InferenceRequest&, const std::function<bool()>&)>;
 int serve_inference(std::wstring_view token, const InferenceHandler&, DWORD idle_ms, DWORD timeout_ms);
