@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <exception>
+#include <optional>
 #include <stdexcept>
 namespace nskkzime::windows {
 namespace {
@@ -220,13 +221,18 @@ CachedDictionary load_cached_dictionary(const std::filesystem::path &source, con
         identity += "nskkzime-cache-v1";
         const auto digest = hash(identity);
         need(root.is_absolute() && !root.filename().empty(), "cache path must be absolute");
-        std::filesystem::create_directories(root);
         destination = root / (hex(digest) + L"-" + std::to_wstring(static_cast<unsigned>(encoding)) + L"-v1.bin");
+        const auto existing = [&]() -> std::optional<CachedDictionary> {
+            try {
+                const auto dictionary = open_image(destination, digest);
+                return CachedDictionary{dictionary, dictionary->report(), DictionaryCacheUse::Disk, destination};
+            } catch (...) { return {}; }
+        };
+        if (auto hit = existing()) return std::move(*hit);
+        std::filesystem::create_directories(root);
         BuildLock lock(root);
-        try {
-            const auto dictionary = open_image(destination, digest);
-            return {dictionary, dictionary->report(), DictionaryCacheUse::Disk, destination};
-        } catch (...) { /* Discard the invalid image before rebuilding. */ }
+        // A concurrent builder may have published the file while we waited.
+        if (auto hit = existing()) return std::move(*hit);
         {
             std::string image(envelope, '\0');
             const auto packed = CompiledDictionary::compile(*parse());

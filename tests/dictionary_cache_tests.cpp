@@ -245,6 +245,9 @@ int wmain(int argc, wchar_t **argv) {
         {"stalled-builder-fallback-and-crashed-builder-recovery",
          [&] {
              const auto root = files.directory(L"locked"), ready = files.path(L"lock-ready.txt");
+             const auto cached_source = files.path(L"ready.skk");
+             write_file_atomic(cached_source, utf8(U"かんじ /漢字;文字/\n"));
+             check(load_cached_dictionary(cached_source, root).use == DictionaryCacheUse::Created, "cache setup failed");
              Child child(self, source, root, ready, false, true);
              const auto deadline = GetTickCount64() + 3000;
              std::optional<int> ready_value;
@@ -258,6 +261,9 @@ int wmain(int argc, wchar_t **argv) {
                  Sleep(10);
              }
              check(ready_value && *ready_value == 0, "builder did not report its acquired lock");
+             const auto hit = load_cached_dictionary(cached_source, root);
+             check_word(hit);
+             check(hit.use == DictionaryCacheUse::Disk, "ready cache waited for an unrelated builder");
              const auto before = GetTickCount64();
              const auto fallback = load_cached_dictionary(source, root);
              check_word(fallback);
