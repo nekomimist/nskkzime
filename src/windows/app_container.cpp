@@ -79,7 +79,8 @@ void grant_query(HANDLE object, DWORD rights, const std::vector<std::wstring>& s
     } catch (...) { LocalFree(next); LocalFree(raw); throw; }
     LocalFree(next); LocalFree(raw);
 }
-DWORD check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
+struct PipePeer { DWORD pid, integrity; };
+PipePeer check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
     ULONG pid = 0; native_need((server ? GetNamedPipeClientProcessId(pipe, &pid) : GetNamedPipeServerProcessId(pipe, &pid)) != FALSE);
     NativeHandle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)); native_need(process.valid());
     const auto identity = process_identity(process.get());
@@ -92,7 +93,7 @@ DWORD check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
         const auto wanted = container_broker_image_path();
         need(CompareStringOrdinal(path.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL);
     }
-    return pid;
+    return {pid, identity.integrity};
 }
 std::size_t response_limit(std::string_view request) {
     switch (broker_operation(request)) {
@@ -201,8 +202,9 @@ std::string container_exchange(std::string_view request, ULONGLONG deadline, HAN
     auto name = identity.container.empty() ? container_pipe_name(identity) : L"\\\\.\\pipe\\LOCAL\\nskkzime-broker-v1-" + identity.user;
     if (identity.container.empty() && environment_value(L"NSKKZIME_CONFIG")) name += config_broker_instance(settings_file_path());
     return piped([&] {
-        // The broker may be starting or recreating its endpoint.
-        const auto pipe = open_pipe(name, deadline, cancel, true); check_peer(pipe.get(), false, identity);
+        // Lookup runs during a key edit. Fall back immediately if the broker is absent.
+        const bool wait_for_server = broker_learning_command(request) != "QRY1";
+        const auto pipe = open_pipe(name, deadline, cancel, wait_for_server); check_peer(pipe.get(), false, identity);
         send_frame(pipe.get(), request, container_request_limit, deadline, cancel);
         auto response = receive_frame(pipe.get(), response_limit(request), deadline, cancel);
         send_receipt(pipe.get(), deadline, cancel); return response;
@@ -280,7 +282,9 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
             try {
                 piped([&] { accept_pipe(listener.pipe.get(), GetTickCount64() + 60000, stop); });
                 started = GetTickCount64();
-                phase(ContainerPhase::Authenticate); diagnostic.client = check_peer(listener.pipe.get(), true, listener.peer);
+                phase(ContainerPhase::Authenticate);
+                const auto peer = check_peer(listener.pipe.get(), true, listener.peer);
+                diagnostic.client = peer.pid;
                 phase(ContainerPhase::Read);
                 const auto request = piped([&] { return receive_frame(listener.pipe.get(), container_request_limit, GetTickCount64() + 2000, stop); });
                 const auto operation = broker_operation(request);
@@ -298,6 +302,8 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
                 phase(ContainerPhase::Handle);
                 if (bootstrap) { auto received = diagnostic; received.event = ContainerEvent::BootstrapReceived; emit(observer, received); }
                 need(listener.peer.container.empty() || operation != BrokerOperation::Gui);
+                if (peer.integrity > SECURITY_MANDATORY_MEDIUM_RID)
+                    need(operation == BrokerOperation::Init || operation == BrokerOperation::Check || operation == BrokerOperation::Gui);
                 if (!listener.peer.container.empty() && operation == BrokerOperation::Learning) {
                     const auto body = decode_broker_request(request).body;
                     // Full learning snapshots are for desktop clients only.

@@ -51,14 +51,14 @@ struct Broker {
         }
         return std::move(loaded.bytes);
     }
-    bool learning_allowed(const SettingsConfiguration& config, const std::string& id) {
-        {
-            const std::lock_guard lock(snapshot_mutex);
-            if (snapshot_generation == id) return snapshot_learning;
-        }
-        (void)snapshot(config, id);
+    bool learning_allowed(const RuntimeConfiguration& runtime, const std::string& id) {
         const std::lock_guard lock(snapshot_mutex);
-        return snapshot_generation == id && snapshot_learning;
+        if (snapshot_generation != id) {
+            // A retained client can send a learning request before the first bootstrap after a restart.
+            snapshot_learning = runtime.learning && !load_dictionaries(runtime.dictionaries, runtime.cache_root).failed;
+            snapshot_generation = id;
+        }
+        return snapshot_learning;
     }
     std::string handle(std::string_view bytes, const std::function<bool()>& cancelled) {
         const auto config = current_settings_configuration(); const auto id = dictionary_configuration_id(config);
@@ -87,7 +87,7 @@ struct Broker {
             return "OKAY";
         }
         if (operation == BrokerOperation::Learning) {
-            if (!learning_allowed(config, id)) throw std::runtime_error("learning disabled");
+            if (!learning_allowed(runtime, id)) throw std::runtime_error("learning disabled");
             const auto& file = runtime.user_file;
             if (body.starts_with("QRY1")) return lookup(file, body);
             // Full snapshots are available only on the desktop endpoint.

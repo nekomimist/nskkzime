@@ -24,8 +24,20 @@ jobs:
           persist-credentials: false
       - name: Prepare pinned inference source
         run: .\scripts\prepare-zenz.ps1 -SkipModel
-      - name: Build and test x64 and x86
-        run: .\scripts\build.ps1 -Configuration Release
+      - name: Build x64 and x86
+        id: compile
+        run: .\scripts\build.ps1 -Configuration Release -BuildOnly
+      - name: Test elevated input with a medium-integrity broker
+        run: .\out\build\windows-x64-zenz\Release\app_container_tests.exe --elevated-broker
+      - name: Test desktop input at medium integrity
+        if: ${{ !cancelled() && steps.compile.outcome == 'success' }}
+        run: |
+          $launcher = '.\out\build\windows-x64-zenz\Release\run_medium_tests.exe'
+          $ctest = (Get-Command ctest.exe).Source
+          foreach ($preset in 'release-x86', 'release') {
+            & $launcher $ctest --preset $preset
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
       - name: Preserve failed AppContainer diagnostics
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

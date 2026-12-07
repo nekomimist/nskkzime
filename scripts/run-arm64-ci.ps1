@@ -58,7 +58,7 @@ $plan=& $ctest --test-dir (Join-Path $root 'build') -C Release --show-only=json-
 if($LASTEXITCODE){throw 'Cannot inspect CI test plan.'}
 $planned=@((($plan -join "`n")|ConvertFrom-Json).tests.name | Sort-Object)
 if(($planned -join "`n") -cne ($expected -join "`n")){throw 'Generated CTest plan differs from the exact CI allowlist.'}
-& $ctest --test-dir (Join-Path $root 'build') -C Release --timeout 120 --output-on-failure --no-tests=error --output-junit (Join-Path $report 'results.xml') --output-log (Join-Path $report 'ctest.log')
+& (Join-Path $root 'build/Release/run_medium_tests.exe') $ctest --test-dir (Join-Path $root 'build') -C Release --timeout 120 --output-on-failure --no-tests=error --output-junit (Join-Path $report 'results.xml') --output-log (Join-Path $report 'ctest.log')
 if($LASTEXITCODE){throw 'ARM64 CI tests failed.'}
 [xml]$junit=Get-Content -LiteralPath (Join-Path $report 'results.xml') -Raw
 if([int]$junit.testsuite.tests -ne $expected.Count -or [int]$junit.testsuite.skipped -ne 0 -or [int]$junit.testsuite.failures -ne 0){throw 'CI has missing, skipped or failed tests.'}
