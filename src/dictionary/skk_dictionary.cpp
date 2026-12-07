@@ -1,6 +1,7 @@
 #include "nskkzime/dictionary.h"
 #include <algorithm>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include "jis0212_table.h"
@@ -12,6 +13,7 @@ namespace nskkzime {
 namespace {
 constexpr std::size_t max_file_bytes = 128 * 1024 * 1024;
 constexpr std::size_t max_line_chars = 65536;
+constexpr std::size_t max_parsed_candidate_bytes = 512 * 1024 * 1024;
 bool whitespace(char32_t ch) { return ch == U' ' || ch == U'\t'; }
 std::u32string_view trim(std::u32string_view text) {
     while (!text.empty() && whitespace(text.front())) text.remove_prefix(1);
@@ -50,6 +52,7 @@ std::optional<EntryHeader> parse_entry_header(std::u32string_view line, Section 
         if (!last_letter || reading.size() < 2) return {};
         okuri_letter = static_cast<char>(reading.back()); reading.remove_suffix(1);
     }
+    if (reading.size() > max_composition_chars) return {};
     values.remove_prefix(1);
     return EntryHeader{{std::u32string(reading), okuri_letter}, values};
 }
@@ -102,7 +105,7 @@ std::size_t annotation_position(std::u32string_view text) {
     }
     return std::u32string_view::npos;
 }
-bool candidate(std::u32string_view raw, const LookupKey& key, Candidate& out) {
+bool candidate(std::u32string_view raw, Candidate& out) {
     const auto separator = annotation_position(raw);
     if (!literal(raw.substr(0, separator), out.text) || out.text.empty()) return false;
     if (separator != std::u32string_view::npos && !literal(raw.substr(separator + 1), out.annotation)) {
@@ -110,15 +113,13 @@ bool candidate(std::u32string_view raw, const LookupKey& key, Candidate& out) {
         out.annotation = raw.substr(separator + 1);
         if (!printable(out.annotation)) return false;
     }
-    out.id = skk_candidate_id(key,out.text);
     return true;
 }
-std::size_t merge_unique(std::vector<Candidate>& destination, const std::vector<Candidate>& source) {
+std::size_t deduplicate(std::vector<Candidate>& candidates) {
+    if (candidates.size() < 2) return candidates.size();
     std::set<std::u32string> known;
-    for (const auto& item : destination) known.insert(item.text);
-    std::size_t added = 0;
-    for (const auto& item : source) if (known.insert(item.text).second) { destination.push_back(item); ++added; }
-    return added;
+    std::erase_if(candidates, [&](const Candidate& item) { return !known.insert(item.text).second; });
+    return candidates.size();
 }
 std::u32string decode_euc_jp(std::string_view bytes) {
     // CP20932 handles ordinary EUC-JP but not the SS3 three-byte form.
@@ -242,7 +243,7 @@ std::shared_ptr<const SkkDictionary> SkkDictionary::parse_bytes(std::string_view
 }
 std::shared_ptr<const SkkDictionary> SkkDictionary::parse(std::u32string_view text) { return parse_impl(text); }
 
-bool SkkDictionary::parse_candidates(std::u32string_view values, const LookupKey& key, Entry& entry, DictionaryReport& report) {
+bool SkkDictionary::parse_candidates(std::u32string_view values, const LookupKey& key, Entry& entry, DictionaryReport& report, std::size_t& parsed_bytes) {
     std::u32string block;
     while (!values.empty()) {
         const auto slash = values.find(U'/');
@@ -250,7 +251,7 @@ bool SkkDictionary::parse_candidates(std::u32string_view values, const LookupKey
         const auto raw = values.substr(0, slash);
         values.remove_prefix(slash + 1);
         if (key.okuri && raw.starts_with(U"[")) {
-            if (!block.empty() || raw.size() < 2 || !printable(raw.substr(1))) return false;
+            if (!block.empty() || raw.size() < 2 || raw.size() - 1 > max_composition_chars || !printable(raw.substr(1))) return false;
             block = raw.substr(1);
             continue;
         }
@@ -260,11 +261,19 @@ bool SkkDictionary::parse_candidates(std::u32string_view values, const LookupKey
             continue;
         }
         Candidate item;
-        if (!candidate(raw, key, item)) {
+        if (!candidate(raw, item)) {
             ++report.unsupported_candidates;
             issue(report, report.lines, "unsupported or empty candidate");
             continue;
         }
+        const auto chars = key.reading.size() + block.size() + item.text.size() + item.annotation.size();
+        if (!entry.budget.add(1, chars)) return false;
+        // Charge the row, UTF-32 text and UTF-8 identity even if a later syntax
+        // error discards this line; repeated keys can expand short source rows.
+        const auto bytes = sizeof(Candidate) + chars * 8;
+        if (bytes > max_parsed_candidate_bytes - parsed_bytes) throw std::invalid_argument("dictionary candidate storage exceeds limit");
+        parsed_bytes += bytes;
+        item.id = skk_candidate_id(key, item.text);
         auto& destination = block.empty() ? entry.candidates : entry.okuri[block];
         destination.push_back(std::move(item));
     }
@@ -274,6 +283,7 @@ std::shared_ptr<SkkDictionary> SkkDictionary::parse_impl(std::u32string_view tex
     auto dictionary = std::shared_ptr<SkkDictionary>(new SkkDictionary);
     auto& report = dictionary->report_;
     Section section = Section::Unspecified;
+    std::size_t parsed_bytes = 0;
     if (text.starts_with(U"\ufeff")) text.remove_prefix(1);
     while (!text.empty()) {
         ++report.lines;
@@ -289,11 +299,23 @@ std::shared_ptr<SkkDictionary> SkkDictionary::parse_impl(std::u32string_view tex
         Entry entry;
         // Merge only a complete line; diagnostics for rejected candidates are
         // retained even when a later broken okuri block rejects the whole line.
-        if (!parse_candidates(header->values, header->key, entry, report)) { malformed_entry(report); continue; }
+        if (!parse_candidates(header->values, header->key, entry, report, parsed_bytes)) { malformed_entry(report); continue; }
         if (entry.candidates.empty() && entry.okuri.empty()) continue;
-        auto& destination = dictionary->entries_[header->key];
-        report.candidates += merge_unique(destination.candidates, entry.candidates);
-        for (const auto& [okuri, candidates] : entry.okuri) report.candidates += merge_unique(destination.okuri[okuri], candidates);
+        auto [slot, inserted] = dictionary->entries_.try_emplace(header->key, std::move(entry));
+        if (!inserted) {
+            auto& destination = slot->second;
+            if (!destination.budget.add(entry.budget.candidates, entry.budget.characters)) { malformed_entry(report); continue; }
+            auto append = [](auto& into, auto& values) {
+                into.insert(into.end(), std::make_move_iterator(values.begin()), std::make_move_iterator(values.end()));
+            };
+            append(destination.candidates, entry.candidates);
+            for (auto& [okuri, candidates] : entry.okuri) append(destination.okuri[okuri], candidates);
+        }
+    }
+    // Deduplicate once per scope, preserving the first spelling and annotation.
+    for (auto& [key, entry] : dictionary->entries_) {
+        report.candidates += deduplicate(entry.candidates);
+        for (auto& [okuri, candidates] : entry.okuri) report.candidates += deduplicate(candidates);
     }
     report.entries = dictionary->entries_.size();
     return dictionary;
@@ -318,8 +340,12 @@ std::vector<Candidate> SkkDictionary::lookup(const LookupKey& key, std::u32strin
     const auto found = entries_.find(key);
     if (found == entries_.end()) return {};
     std::vector<Candidate> result;
-    if (const auto block = found->second.okuri.find(okuri); block != found->second.okuri.end()) merge_unique(result, block->second);
-    merge_unique(result, found->second.candidates);
+    const auto& entry = found->second;
+    const auto block = entry.okuri.find(okuri);
+    if (block == entry.okuri.end()) return entry.candidates;
+    result = block->second;
+    result.insert(result.end(), entry.candidates.begin(), entry.candidates.end());
+    deduplicate(result);
     return result;
 }
 DictionarySet::DictionarySet(std::vector<std::shared_ptr<const Dictionary>> dictionaries) : dictionaries_(std::move(dictionaries)) {
@@ -332,13 +358,27 @@ std::optional<RerankBoost> DictionarySet::rerank_boost(const LookupKey& key) con
 }
 std::vector<Candidate> DictionarySet::lookup(const LookupKey& key, std::u32string_view okuri) const {
     std::vector<Candidate> result;
-    for (const auto& dictionary : dictionaries_) merge_unique(result, dictionary->lookup(key, okuri));
+    SkkCandidateBudget budget;
+    std::set<std::u32string> known;
+    for (const auto& dictionary : dictionaries_) {
+        for (auto& item : dictionary->lookup(key, okuri)) {
+            if (!known.insert(item.text).second) continue;
+            if (!budget.add(1, key.reading.size() + okuri.size() + item.text.size() + item.annotation.size())) return result;
+            result.push_back(std::move(item));
+        }
+    }
     return result;
 }
 std::vector<LookupCandidate> DictionarySet::lookup_many(std::span<const LookupKey> keys, std::u32string_view okuri) const {
     std::vector<LookupCandidate> result;
-    for (const auto& dictionary : dictionaries_)
-        for (auto& candidate : dictionary->lookup_many(keys, okuri)) result.push_back(std::move(candidate));
+    SkkCandidateBudget budget;
+    for (const auto& dictionary : dictionaries_) {
+        for (auto& item : dictionary->lookup_many(keys, okuri)) {
+            if (!budget.add(1, item.key.reading.size() + okuri.size() + item.candidate.text.size() + item.candidate.annotation.size()))
+                return result;
+            result.push_back(std::move(item));
+        }
+    }
     return result;
 }
 } // namespace nskkzime

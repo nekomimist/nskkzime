@@ -65,6 +65,20 @@ int main() {
                        packed->report().diagnostics == source->report().diagnostics,
                    "diagnostics changed");
          }},
+        {"per-reading-logical-text-limit",
+         [] {
+             // Each of these scopes fits. Widening the generic annotation by
+             // one unit still points inside the image, but exceeds the reading's budget.
+             const std::u32string note(SkkCandidateBudget::max_characters / 2 - 2, U'x');
+             const auto source = SkkDictionary::parse(U"かk /字;" + note + U"/\nかk /[く/次;" + note.substr(1) + U"/]/\n");
+             check(source->report().candidates == 2, "boundary input rejected");
+             const auto packed = CompiledDictionary::compile(*source);
+             same(open(packed)->lookup({U"か", 'k'}, U"く"), source->lookup({U"か", 'k'}, U"く"));
+             auto oversized = packed;
+             const auto first_candidate = 48 + 2 * 32;
+             put(oversized, first_candidate + 12, static_cast<std::uint32_t>(note.size() + 1));
+             rejects([&] { open(oversized); });
+         }},
         {"empty-and-owner-lifetime",
          [] {
              const auto packed = open(CompiledDictionary::compile(*SkkDictionary::parse(U";; empty\n")));

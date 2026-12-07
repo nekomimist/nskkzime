@@ -80,6 +80,23 @@ int main(int argc, char** argv) {
             auto d = SkkDictionary::parse(U"かk /[く/書/]/[け/描/]/\n");
             texts(d->lookup({U"か", 'k'}, U"く"), {U"書"}); texts(d->lookup({U"か", 'k'}, U"こ"), {});
         }},
+        {"parser/per-reading-row-and-text-budgets", [] {
+            std::u32string rows;
+            for (std::size_t i = 0; i < SkkCandidateBudget::max_candidates; ++i)
+                rows += U"row /" + ascii(std::to_string(i)) + U"/\n";
+            auto full = SkkDictionary::parse(rows);
+            auto excess = SkkDictionary::parse(rows + U"row /extra/\nnext /ok/\n");
+            require(excess->report().malformed_lines == 1 &&
+                    excess->lookup({U"row"}).size() == SkkCandidateBudget::max_candidates, "repeated entry row budget");
+            texts(excess->lookup({U"next"}), {U"ok"});
+            auto more = SkkDictionary::parse(U"row /extra/\n");
+            DictionarySet combined({full, more});
+            require(combined.lookup({U"row"}).size() == SkkCandidateBudget::max_candidates, "combined row budget");
+            const std::u32string note(SkkCandidateBudget::max_characters / 2, U'a');
+            auto annotated = SkkDictionary::parse(U"かk /一;" + note + U"/\nかk /[く/二;" + note + U"/]/\n");
+            texts(annotated->lookup({U"か", 'k'}, U"く"), {U"一"});
+            require(annotated->report().malformed_lines == 1, "scoped annotation budget");
+        }},
         {"parser/duplicate-entries-first-annotation-wins", [] {
             auto d = SkkDictionary::parse(U"かな /仮名;先/仮名;後/\nかな /仮名/かな/\n");
             auto list = d->lookup({U"かな"}); texts(list, {U"仮名", U"かな"});

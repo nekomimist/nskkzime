@@ -67,21 +67,29 @@ CompiledDictionary::CompiledDictionary(std::string_view bytes, std::shared_ptr<c
     report_.candidates = candidates_;
     report_.malformed_lines = word(40);
     report_.unsupported_candidates = word(44);
+    // The writer stores each UTF-32 range once. Limit total decoding work even
+    // when a corrupt image makes many records refer to the same long string.
+    auto remaining_chars = (bytes.size() - strings_) / 4;
     auto valid_text = [&](std::size_t offset, std::size_t length, bool empty) {
         need((empty || length) && length <= 65536 && offset >= strings_ && offset <= bytes.size() && offset % 4 == 0 &&
              length <= (bytes.size() - offset) / 4);
+        need(length <= remaining_chars);
+        remaining_chars -= length;
         for (std::size_t i = 0; i < length; ++i) {
             const auto ch = word(offset + i * 4);
             need(ch >= 0x20 && ch != 0x7f && ch != 0xfffd && ch <= 0x10ffff && !(ch >= 0xd800 && ch <= 0xdfff));
         }
     };
     std::size_t next_candidate = 0, entries = 0;
+    SkkCandidateBudget budget;
     LookupKey previous;
     std::u32string previous_okuri;
     for (std::size_t i = 0; i < scopes_; ++i) {
         const auto offset = header + i * scope_size;
-        valid_text(word(offset), word(offset + 4), false);
-        valid_text(word(offset + 12), word(offset + 16), true);
+        const auto reading_length = word(offset + 4), suffix_length = word(offset + 16);
+        need(reading_length <= max_composition_chars && suffix_length <= max_composition_chars);
+        valid_text(word(offset), reading_length, false);
+        valid_text(word(offset + 12), suffix_length, true);
         const auto okuri = word(offset + 8);
         need(!okuri || (okuri >= 'a' && okuri <= 'z'));
         need(okuri || !word(offset + 16));
@@ -89,21 +97,26 @@ CompiledDictionary::CompiledDictionary(std::string_view bytes, std::shared_ptr<c
         auto suffix = text(word(offset + 12), word(offset + 16));
         if (i)
             need(previous < current || (previous == current && previous_okuri < suffix));
-        if (!i || previous != current)
+        if (!i || previous != current) {
             ++entries;
+            budget = {};
+        }
         previous = std::move(current);
         previous_okuri = std::move(suffix);
         const auto first = word(offset + 20), count = word(offset + 24);
         need(count && first == next_candidate && first <= candidates_ && count <= candidates_ - first &&
              word(offset + 28) == 0);
         next_candidate += count;
+        for (std::size_t j = first; j < next_candidate; ++j) {
+            const auto row = candidate_offset_ + j * candidate_size;
+            const auto spelling = word(row + 4), annotation = word(row + 12);
+            need(spelling <= SkkCandidateBudget::max_characters && annotation <= SkkCandidateBudget::max_characters &&
+                 budget.add(1, reading_length + suffix_length + spelling + annotation));
+            valid_text(word(row), spelling, false);
+            valid_text(word(row + 8), annotation, true);
+        }
     }
     need(next_candidate == candidates_ && entries == report_.entries && report_.malformed_lines <= report_.lines);
-    for (std::size_t i = 0; i < candidates_; ++i) {
-        const auto offset = candidate_offset_ + i * candidate_size;
-        valid_text(word(offset), word(offset + 4), false);
-        valid_text(word(offset + 8), word(offset + 12), true);
-    }
     for (std::size_t i = 0; i < diagnostics; ++i) {
         const auto offset = word(diagnostic_offset + i * 8), length = word(diagnostic_offset + i * 8 + 4);
         need(offset >= strings_ && offset <= bytes.size() && length <= 1024 && length <= bytes.size() - offset);
