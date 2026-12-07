@@ -183,7 +183,7 @@ public:
         hr = manager_.As(&source);
         if (SUCCEEDED(hr)) hr = source->AdviseSink(IID_ITfThreadMgrEventSink,
             static_cast<ITfThreadMgrEventSink*>(this), &sink_cookie_);
-        if (FAILED(hr)) Deactivate();
+        if (FAILED(hr)) { sink_cookie_ = TF_INVALID_COOKIE; Deactivate(); }
         if (SUCCEEDED(hr)) {
             display_attribute_atoms(input_atom_, converted_atom_);
             try {
@@ -332,11 +332,16 @@ public:
                 [self, target, origin, key, &applied](TfEditCookie cookie) {
                     update_tsf_trace(self->diagnostic_state(target.Get(), origin.Get()));
                     const InputPhaseTiming callback(InputTimingPhase::EditCallback);
-                    for (const auto& pending : self->pending_) {
-                        if (!pending->done && pending->context.Get() == target.Get()) {
-                            const auto status = pending->finish(cookie);
-                            if (FAILED(status)) return status;
-                        }
+                    for (;;) {
+                        const auto it = std::find_if(self->pending_.begin(), self->pending_.end(), [&](const auto& item) {
+                            return !item->done && item->context.Get() == target.Get();
+                        });
+                        if (it == self->pending_.end()) break;
+                        // Host callbacks can replace the input and change the pending list.
+                        const auto pending = *it;
+                        const auto before = self->input_checkpoint();
+                        const auto status = pending->finish(cookie);
+                        if (FAILED(status) || !pending->done || !self->input_unchanged(before)) return status;
                     }
                     std::erase_if(self->pending_, [](const auto& pending) { return pending->done; });
                     if (self->composition_state_.composition) {
@@ -391,11 +396,12 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie cookie, ITfComposition* composition) override {
-        // StartComposition may notify this sink before returning the new object.
-        composition_state_.cancel_start();
         TsfDiagnosticScope diagnostic(diagnostics_, TsfEvent::HostTerminated, diagnostic_state());
         trace_tsf(TsfEvent::HostTerminated, TsfReason::HostTermination, S_OK, diagnostics_ ? diagnostics_->identity(composition) : 0);
-        if (composition_state_.composition.Get() != composition || composition_state_.ending) return S_OK;
+        if (!composition || CompositionSession::is_ending(composition)) return S_OK;
+        // StartComposition may notify this sink before returning the new object.
+        composition_state_.cancel_start();
+        if (composition_state_.composition.Get() != composition) return S_OK;
         const auto checkpoint = input_checkpoint();
         try {
             ComPtr<ITfRange> range;
@@ -409,7 +415,8 @@ public:
     }
     HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext* context, TfEditCookie cookie, ITfEditRecord*) override {
         TsfDiagnosticScope diagnostic(diagnostics_, TsfEvent::EndEdit, diagnostic_state(context));
-        if (composition_state_.ending || context != composition_state_.context.Get() || !composition_state_.composition) return S_OK;
+        if (context != composition_state_.context.Get() || !composition_state_.composition ||
+            CompositionSession::is_ending(composition_state_.composition.Get())) return S_OK;
         const ComPtr<TextService> self(this);
         const auto validated = input_checkpoint();
         try {

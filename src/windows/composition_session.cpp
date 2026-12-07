@@ -7,14 +7,32 @@
 namespace nskkzime::windows {
 using Microsoft::WRL::ComPtr;
 namespace {
+// EndComposition may synchronously enter another composition on this TSF thread.
+struct EndingComposition {
+    static inline thread_local const EndingComposition* top = nullptr;
+    ITfComposition* target;
+    const EndingComposition* previous = std::exchange(top, this);
+    ~EndingComposition() { top = previous; }
+};
+HRESULT end_host_composition(ITfComposition* target, TfEditCookie cookie) {
+    const EndingComposition ending{target};
+    return target->EndComposition(cookie);
+}
 void unadvise_sinks(ITfSource* source, DWORD edit, DWORD layout) noexcept {
     if (!source) return;
     if (layout != TF_INVALID_COOKIE) source->UnadviseSink(layout);
     if (edit != TF_INVALID_COOKIE) source->UnadviseSink(edit);
 }
 }
+bool CompositionSession::is_ending(ITfComposition* target) noexcept {
+    for (auto frame = EndingComposition::top; frame; frame = frame->previous)
+        if (frame->target == target) return true;
+    return false;
+}
 HRESULT PendingComposition::finish(TfEditCookie cookie) noexcept {
     if (done) return S_OK;
+    if (CompositionSession::is_ending(composition.Get())) return S_FALSE;
+    const EndingComposition ending{composition.Get()};
     update_tsf_trace_context(context.Get(), composition.Get(), session);
     ComPtr<ITfRange> range;
     if (SUCCEEDED(composition->GetRange(&range))) clear_display_attribute(context.Get(), cookie, range.Get());
@@ -55,7 +73,7 @@ void CompositionSession::end(TfEditCookie cookie) noexcept {
         ComPtr<ITfRange> range;
         if (SUCCEEDED(current->GetRange(&range)) && composition.Get() == current.Get()) clear_display_attribute(context.Get(), cookie, range.Get());
         if (composition.Get() != current.Get()) return;
-        ending = true; const auto hr = current->EndComposition(cookie); ending = false;
+        const auto hr = end_host_composition(current.Get(), cookie);
         trace_tsf(TsfEvent::EndComposition, TsfReason::None, hr);
     }
 }
@@ -102,10 +120,11 @@ HRESULT CompositionSession::start_composition(ITfContext* target, TfEditCookie c
         if (FAILED(hr)) return hr;
         if (!current() || !source || !compositions) return E_UNEXPECTED;
         hr = source->AdviseSink(IID_ITfTextEditSink, sinks.edit, &edit);
+        if (FAILED(hr)) edit = TF_INVALID_COOKIE;
         trace_tsf(TsfEvent::AdviseEditSink, TsfReason::None, hr);
         if (FAILED(hr)) return hr;
         if (!current() || edit == TF_INVALID_COOKIE) return E_UNEXPECTED;
-        source->AdviseSink(IID_ITfTextLayoutSink, sinks.layout, &layout); // Optional.
+        if (FAILED(source->AdviseSink(IID_ITfTextLayoutSink, sinks.layout, &layout))) layout = TF_INVALID_COOKIE;
         if (!current()) return E_UNEXPECTED;
         return compositions->StartComposition(cookie, range.Get(), sinks.composition, &started);
     };
@@ -117,7 +136,7 @@ HRESULT CompositionSession::start_composition(ITfContext* target, TfEditCookie c
     if (starting_context_ == target) starting_context_ = nullptr;
     if (!accept) {
         trace_tsf(TsfEvent::StartComposition, TsfReason::StartRejected, hr);
-        if (started && started.Get() != composition.Get()) started->EndComposition(cookie);
+        if (started && started.Get() != composition.Get()) end_host_composition(started.Get(), cookie);
         unadvise_sinks(source.Get(), edit, layout);
         return FAILED(hr) ? hr : E_UNEXPECTED;
     }
@@ -169,7 +188,7 @@ HRESULT CompositionSession::apply(ITfContext* target, TfEditCookie cookie, std::
         trace_tsf(TsfEvent::SetText, FAILED(hr) ? TsfReason::TextWriteFailed : TsfReason::None, hr, text.size());
         if (FAILED(hr)) {
             if (created && still_current()) {
-                ending = true; const auto end_status = current.composition->EndComposition(cookie); ending = false;
+                const auto end_status = end_host_composition(current.composition.Get(), cookie);
                 trace_tsf(TsfEvent::EndComposition, TsfReason::TextWriteFailed, end_status);
                 if (still_current()) owner.detach_composition();
             }
@@ -183,7 +202,7 @@ HRESULT CompositionSession::apply(ITfContext* target, TfEditCookie cookie, std::
     if (!still_current()) return S_FALSE;
     HRESULT post_status = S_OK;
     if (!needs_composition) {
-        ending = true; post_status = current.composition->EndComposition(cookie); ending = false;
+        post_status = end_host_composition(current.composition.Get(), cookie);
         trace_tsf(TsfEvent::EndComposition, TsfReason::Commit, post_status);
     } else if (!committed.empty()) {
         ComPtr<ITfRange> start;

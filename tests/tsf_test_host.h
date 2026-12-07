@@ -23,6 +23,7 @@ using Microsoft::WRL::ComPtr;
 class Manager : public ITfThreadMgr, public ITfKeystrokeMgr, public ITfSource, public ITfUIElementMgr {
 public:
     bool reject_sink = false;
+    unsigned unadvises = 0;
     ComPtr<ITfKeyEventSink> keys;
     ComPtr<ITfThreadMgrEventSink> events;
     ComPtr<ITfDocumentMgr> focused_document;
@@ -47,11 +48,11 @@ public:
     HRESULT STDMETHODCALLTYPE AdviseKeyEventSink(TfClientId, ITfKeyEventSink* sink, BOOL) override { keys = sink; return S_OK; }
     HRESULT STDMETHODCALLTYPE UnadviseKeyEventSink(TfClientId) override { keys.Reset(); return S_OK; }
     HRESULT STDMETHODCALLTYPE AdviseSink(REFIID iid, IUnknown* sink, DWORD* cookie) override {
-        if (reject_sink) return E_FAIL;
+        if (reject_sink) { *cookie = 99; return E_FAIL; }
         if (iid != IID_ITfThreadMgrEventSink) return E_NOINTERFACE;
         *cookie = 42; return sink->QueryInterface(IID_PPV_ARGS(&events));
     }
-    HRESULT STDMETHODCALLTYPE UnadviseSink(DWORD) override { events.Reset(); return S_OK; }
+    HRESULT STDMETHODCALLTYPE UnadviseSink(DWORD) override { ++unadvises; events.Reset(); return S_OK; }
     HRESULT STDMETHODCALLTYPE BeginUIElement(ITfUIElement* value, BOOL* show, DWORD* id) override {
         if (reject_ui) return E_FAIL;
         if (ui) return E_UNEXPECTED;
@@ -207,6 +208,7 @@ public:
     ComPtr<ITfCompositionSink> sink;
     bool ended = false;
     HRESULT end_status = S_OK;
+    std::function<void()> during_end;
     TEST_REFS(Composition);
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr;
@@ -217,6 +219,8 @@ public:
     HRESULT STDMETHODCALLTYPE ShiftStart(TfEditCookie, ITfRange* value) override { range->start = static_cast<Range*>(value)->start; return S_OK; }
     HRESULT STDMETHODCALLTYPE EndComposition(TfEditCookie) override {
         if (FAILED(end_status)) return end_status;
+        auto callback = std::move(during_end);
+        if (callback) callback();
         ended = true; sink.Reset(); return end_status;
     }
     void terminate() { auto keep_sink = sink; if (keep_sink) keep_sink->OnCompositionTerminated(1, this); ended = true; sink.Reset(); }
@@ -368,7 +372,8 @@ public:
     bool scope_requires_text_range = false;
     InputScope input_scope = IS_DEFAULT;
     std::function<HRESULT(ITfRange*, InputScope&)> scope_query;
-    bool reject_edit_sink = false;
+    bool reject_edit_sink = false, reject_layout_sink = false;
+    unsigned unadvises = 0;
     ComPtr<ITfTextEditSink> edits;
     ComPtr<ITfTextLayoutSink> layout;
     unsigned layout_queries = 0;
@@ -401,16 +406,18 @@ public:
     void pump() { auto work = std::move(queued); queued.clear(); for (const auto& item : work) { item->DoEditSession(1); if (notify_after_session) notify(); } }
     HRESULT STDMETHODCALLTYPE AdviseSink(REFIID iid, IUnknown* sink, DWORD* cookie) override {
         if (iid == IID_ITfTextLayoutSink) {
+            if (reject_layout_sink) { *cookie = 99; return E_FAIL; }
             if (layout) return E_UNEXPECTED;
             *cookie = 44; return sink->QueryInterface(IID_PPV_ARGS(&layout));
         }
-        if (reject_edit_sink) return E_FAIL;
+        if (reject_edit_sink) { *cookie = 99; return E_FAIL; }
         if (iid != IID_ITfTextEditSink || edits) return E_INVALIDARG;
         const auto hr = sink->QueryInterface(IID_PPV_ARGS(&edits));
         if (SUCCEEDED(hr)) *cookie = 43;
         return hr;
     }
     HRESULT STDMETHODCALLTYPE UnadviseSink(DWORD cookie) override {
+        ++unadvises;
         if (cookie == 44) { layout.Reset(); return S_OK; }
         if (cookie != 43) return E_INVALIDARG;
         edits.Reset(); return S_OK;

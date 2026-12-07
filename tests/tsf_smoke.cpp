@@ -49,7 +49,7 @@ void adapter_tests(ITfTextInputProcessorEx* service, ITfKeyEventSink* keys, bool
     ComPtr<test_host::Manager> host; host.Attach(new test_host::Manager);
     host->reject_sink = true;
     check(FAILED(service->ActivateEx(host.Get(), 1, 0)), "failed sink subscription accepted");
-    check(!host->keys && !host->events, "partial activation leaked a sink");
+    check(!host->keys && !host->events && host->unadvises == 0, "partial activation cleaned up an unowned sink");
     host->reject_sink = false;
     for (int i = 0; i < 3; ++i) {
         succeeded(service->ActivateEx(host.Get(), 1, 0), "test-host activate failed"); wait_for_dictionary();
@@ -388,6 +388,52 @@ void composition_failure_tests(ITfTextInputProcessorEx* service, ITfKeyEventSink
     ComPtr<test_host::Manager> host; host.Attach(new test_host::Manager);
     succeeded(service->ActivateEx(host.Get(), 1, 0), "composition failure-test activate failed"); wait_for_dictionary();
     auto fresh = [] { ComPtr<test_host::Context> value; value.Attach(new test_host::Context); return value; };
+    for (const bool terminate : {false, true}) {
+        auto first = fresh(), second = fresh();
+        type(keys, first.Get(), "Ka");
+        bool started = false;
+        first->composition->during_end = [&] {
+            host->events->OnSetFocus(second->document_manager.Get(), first->document_manager.Get());
+            second->after_start_composition = [&] {
+                first->composition->sink->OnCompositionTerminated(1, first->composition.Get());
+            };
+            started = key(keys, second.Get(), 'H', true);
+            if (!started) return;
+            if (terminate) second->composition->terminate();
+            else second->move_selection(0, 0);
+        };
+        key(keys, first.Get(), VK_RETURN);
+        check(started, "old composition end cancelled the new startup");
+        check(!second->edits && !second->layout, "old composition end masked a new host notification");
+        first->pump(); second->pump();
+        check(second->composition->ended, "reentrant host notification left a composition active");
+    }
+    {
+        auto first = fresh(), second = fresh();
+        type(keys, first.Get(), "Ka");
+        host->events->OnSetFocus(second->document_manager.Get(), first->document_manager.Get());
+        type(keys, second.Get(), "Ha");
+        const auto old_second = second->composition;
+        host->events->OnSetFocus(first->document_manager.Get(), second->document_manager.Get());
+        bool repeated = true;
+        first->composition->during_end = [&] {
+            repeated = key(keys, first.Get(), 'T', true);
+            type(keys, second.Get(), "H");
+        };
+        check(!key(keys, first.Get(), 'K', true) && !repeated, "a key advanced a superseded or unfinished input");
+        first->pump(); second->pump();
+        check(first->composition->ended && old_second->ended && second->edits && second->layout,
+              "reentrant pending cleanup lost a composition");
+        type(keys, second.Get(), "u");
+        check(second->doc->text == L"はふ", "pending cleanup replaced the new reading");
+        key(keys, second.Get(), VK_RETURN);
+    }
+    {
+        auto context = fresh(); context->reject_layout_sink = true;
+        type(keys, context.Get(), "Ka"); key(keys, context.Get(), VK_RETURN);
+        check(context->doc->text == L"か" && !context->edits && context->unadvises == 1,
+              "optional layout subscription failure interrupted input or unadvised an unowned cookie");
+    }
     {
         auto context = fresh();
         context->after_start_composition = [&] { context->composition->terminate(); };
@@ -674,7 +720,8 @@ void selection_tests(ITfTextInputProcessorEx* service, ITfKeyEventSink* keys) {
     {
         auto context = fresh(); context->reject_edit_sink = true;
         check(!key(keys, context.Get(), 'K', true), "unmonitored composition consumed input");
-        check(context->doc->text.empty() && !context->composition, "failed edit sink changed the document");
+        check(context->doc->text.empty() && !context->composition && context->unadvises == 0,
+              "failed edit subscription changed the document or unadvised an unowned cookie");
         context->reject_edit_sink = false; type(keys, context.Get(), "a");
         check(context->doc->text == L"あ", "failed edit sink changed the engine");
     }

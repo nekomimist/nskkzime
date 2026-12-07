@@ -34,8 +34,9 @@ public:
     Microsoft::WRL::ComPtr<ITfContext> context, origin;
     std::wstring expected_text;
     DWORD edit_sink_cookie = TF_INVALID_COOKIE, layout_sink_cookie = TF_INVALID_COOKIE;
-    bool ending = false, reading_context = false;
+    bool reading_context = false;
     std::uint64_t session = 0;
+    static bool is_ending(ITfComposition*) noexcept;
     ITfContext* starting_context() const noexcept { return starting_context_; }
     void cancel_start() noexcept { starting_context_ = nullptr; }
     InputCheckpoint checkpoint(std::uint64_t revision) const { return {context, composition, session, revision}; }
