@@ -159,14 +159,19 @@ int wmain(int argc,wchar_t** argv) {
         {Session s(L"親文書途中保護");s.transitory();s.start();s.queued();
          s.context->input_scope=IS_PRIVATE;s.context->notify();s.context->pump();s.wait(50);
          check(s.context->doc->text==L"親文書途中保護回答後","private parent accepted a late response");}
-        for (const auto status : {S_OK, S_FALSE, E_FAIL}) {
-            Session s(L"属性不明");s.context->unknown_scope=status==S_OK;s.context->scope_value_status=status;
+        {
+            Session s(L"属性不明");s.context->unknown_scope=true;
             s.start("Mikan");s.complete();
-            check(s.context->doc->text==L"属性不明蜜柑後","missing or failed input scope blocked fallback generation");
+            check(s.context->doc->text==L"属性不明蜜柑後","unsupported scope blocked fallback generation");
             const std::lock_guard lock(mutex);const auto& request=requests.back();
             check(request.reading==U"みかん"&&request.left.empty()&&request.right.empty(),"unknown field exposed context instead of reading only");
         }
         settings.zenz.allow_unknown_context=true;save_settings(config,settings);
+        for (const auto status : {S_FALSE, E_FAIL}) {
+            Session s; const auto before = count.load(); s.context->scope_value_status = status;
+            s.start("Mikan"); s.wait();
+            check(count == before && s.context->doc->text == L"前みかん後", "failed or mixed scope submitted inference");
+        }
         for (const bool parent : {false,true}) {
             Session s(L"許可前😀");if(parent)s.transitory();s.context->unknown_scope=true;
             s.start("Mikan");s.complete();s.wait(50);
@@ -177,7 +182,7 @@ int wmain(int argc,wchar_t** argv) {
         {Session s(L"未知の隣接文脈");s.context->scope_query=[](ITfRange* range,InputScope&) {
             return static_cast<test_host::Range*>(range)->start==0 ? S_FALSE : S_OK;
          };s.start();s.complete();s.wait(50);
-         const std::lock_guard lock(mutex);check(requests.back().left==U"未知の隣接文脈","unknown adjacent context missing");}
+         const std::lock_guard lock(mutex);check(requests.back().left.empty()&&requests.back().right.empty(),"mixed adjacent context was sent");}
         {Session s(L"変更前");s.context->unknown_scope=true;s.start();s.queued();
          s.context->host_replace(0,1,L"別");s.context->pump();
          check(s.context->doc->text==L"別更前回答後","unknown context accepted a stale surrounding-text response");}

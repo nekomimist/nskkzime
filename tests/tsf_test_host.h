@@ -361,6 +361,7 @@ public:
     HRESULT status_result = S_OK;
     bool unknown_scope = false;
     HRESULT scope_value_status = S_OK;
+    HRESULT app_property_status = S_OK;
     bool scope_requires_text_range = false;
     InputScope input_scope = IS_DEFAULT;
     std::function<HRESULT(ITfRange*, InputScope&)> scope_query;
@@ -454,6 +455,7 @@ public:
     UNUSED_METHOD(GetProperty, REFGUID, ITfProperty**)
     HRESULT STDMETHODCALLTYPE GetAppProperty(REFGUID guid, ITfReadOnlyProperty** out) override {
         *out = nullptr; if (unknown_scope || guid != GUID_PROP_INPUTSCOPE) return E_NOTIMPL;
+        if (app_property_status != S_OK) return app_property_status;
         auto* property = new ScopeProperty; property->scope = input_scope;
         property->value_status = scope_value_status; property->require_text_range = scope_requires_text_range;
         property->query = scope_query;

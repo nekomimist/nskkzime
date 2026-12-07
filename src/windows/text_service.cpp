@@ -78,16 +78,11 @@ std::optional<Mode> mode_key(WPARAM code, Mode current) {
     return {};
 }
 
-enum class LearningPermission { Allowed, Protected, Unavailable };
-LearningPermission learning_permission(ITfContext* context, ITfComposition* composition, TfEditCookie cookie, std::wstring& reason) {
-    // Inspect the entire conversion before modifying it. A caret at its end can
-    // be outside the scope. Only an explicit password/private scope suppresses
-    // persistence: many hosts (Office etc.) expose no input scope at all.
-    reason = L"変換範囲を取得できません";
+InputPermission composition_permission(ITfContext* context, ITfComposition* composition, TfEditCookie cookie) {
+    // A caret just outside the conversion can have a different scope.
     ComPtr<ITfRange> range;
-    if (!composition || FAILED(composition->GetRange(&range)) || !range) return LearningPermission::Unavailable;
-    reason = L"パスワードまたはプライベート入力欄";
-    return input_permission(context, range.Get(), cookie) == InputPermission::Restricted ? LearningPermission::Protected : LearningPermission::Allowed;
+    if (!composition || FAILED(composition->GetRange(&range)) || !range) return InputPermission::Unavailable;
+    return input_permission(context, range.Get(), cookie);
 }
 
 bool finishes_before_key(WPARAM code) {
@@ -415,10 +410,15 @@ public:
             else if (!composition_state_.reading_context) {
                 composition_state_.reading_context = true;
                 const auto checkpoint = input_checkpoint();
+                clear_context_preview(this);
+                suppress_candidate_text(cookie, checkpoint);
+                if (!input_unchanged(checkpoint)) {
+                    composition_state_.reading_context = false;
+                    return S_OK;
+                }
                 ComPtr<ITfRange> range;
                 const auto pending = inference_state_.pending;
                 const bool preview = context_preview_enabled() && (engine_.stage() == Stage::Selecting || engine_.registering());
-                clear_context_preview(this);
                 if ((pending || preview) && SUCCEEDED(checkpoint.composition->GetRange(&range)) && range) {
                     auto text = surrounding_text(context, range.Get(), cookie, inference_state_.allow_unknown_context);
                     // Property callbacks may deactivate or replace the composition.
@@ -661,10 +661,12 @@ private:
                     if (FAILED(range_status) || !range) { self->cancel_inference(); return S_OK; }
                     const auto text = surrounding_text(pending.input.context.Get(),range.Get(),cookie,self->inference_state_.allow_unknown_context);
                     if (!self->matches(pending)) return S_OK;
-                    if (text != pending.text || text.permission == InputPermission::Restricted) { self->cancel_inference(); return S_OK; }
+                    if (text != pending.text || !permits_personalization(text.permission)) { self->cancel_inference(); return S_OK; }
                     auto next = self->engine_; bool adjusted = false;
                     const bool timed_out = GetTickCount64() >= pending.deadline || result.status == InferenceStatus::Timeout;
                     if (!timed_out && result.status == InferenceStatus::Ok) {
+                        // The text and input scope were checked under this same edit lock.
+                        ScopedLearningRead permission([&] { return self->matches(pending) && permits_personalization(text.permission); });
                         adjusted = apply_inference_result(next,pending.plan,result.response,self->inference_state_.policy);
                     }
                     self->cancel_inference();
@@ -757,10 +759,13 @@ private:
         persistence.starting_forget = next.forgetting() && !engine_.forgetting() && next.forget_target().has_value();
         const bool needs_permission = result.learning || result.rerank_learning || result.forgetting ||
             persistence.starting_registration || persistence.starting_forget;
-        const auto permission = needs_permission ? learning_permission(target, checkpoint.composition.Get(), cookie, persistence.reason) :
-            LearningPermission::Unavailable;
-        persistence.allowed = permission == LearningPermission::Allowed;
-        persistence.protected_registration = persistence.starting_registration && permission == LearningPermission::Protected;
+        const auto permission = needs_permission ? composition_permission(target, checkpoint.composition.Get(), cookie) :
+            InputPermission::Unavailable;
+        persistence.allowed = permits_personalization(permission);
+        persistence.protected_registration = persistence.starting_registration &&
+            (permission == InputPermission::Private || permission == InputPermission::Masked);
+        if (needs_permission && !persistence.allowed)
+            persistence.reason = permission == InputPermission::Unavailable ? L"変換範囲の入力属性を確認できません" : L"パスワードまたはプライベート入力欄";
         // Property callbacks can end or replace the composition while answering.
         if (!input_unchanged(checkpoint)) return {};
         if (persistence.starting_registration && !persistence.allowed) next.abandon_registration();
@@ -788,9 +793,8 @@ private:
             auto text = surrounding_text(target, range.Get(), cookie, inference_state_.allow_unknown_context);
             // Some hosts (including Office) expose no usable input scope.
             // Context requires a separate opt-in for unknown scopes.
-            // Actual permission remains Unknown, so local inference never
-            // grants learning, registration or input-log permission.
-            if (text.permission != InputPermission::Restricted) {
+            // A failed or mixed range cannot authorize even reading-only inference.
+            if (permits_personalization(text.permission)) {
                 inference.text = std::move(text); next.defer_registration();
                 if (inference.plan->purpose != InferencePurpose::Rerank) next.note_generation_attempt();
             } else set_inference_status(this, L"推論: 保護された入力欄のため送信しません");
@@ -864,20 +868,27 @@ private:
                 ? L"推論: 応答待ち（周辺本文なし）" : L"推論: 応答待ち（周辺本文あり）");
         } catch (...) { set_inference_status(this, L"推論: 要求を開始できません。Spaceで通常のSKK操作へ復帰"); }
     }
+    bool remote_learning_read_allowed(const InputCheckpoint& checkpoint, TfEditCookie cookie) const {
+        if (!input_unchanged(checkpoint)) return false;
+        const auto permission = composition_permission(checkpoint.context.Get(), checkpoint.composition.Get(), cookie);
+        return permits_personalization(permission) && input_unchanged(checkpoint);
+    }
     HRESULT apply_key(ITfContext* target, TfEditCookie cookie, Key key, bool& applied, ITfContext* origin = nullptr) {
         if (!prepare_key_editor(target, cookie)) return S_OK;
         InputPhaseTiming core(InputTimingPhase::Core);
         auto next = engine_;
+        const auto checkpoint = input_checkpoint();
+        ScopedLearningRead permission([&] { return remote_learning_read_allowed(checkpoint, cookie); });
         const auto result = next.handle(key);
         core.finish();
-        if (!result.consumed) return S_OK;
-        const auto checkpoint = input_checkpoint();
+        if (!result.consumed || !input_unchanged(checkpoint)) return S_OK;
         const bool was_pending = inference_state_.pending.has_value();
         auto persistence = prepare_key_persistence(target, cookie, checkpoint, result, next);
         if (!persistence) return S_OK;
         KeyInference inference(inference_state_);
         if (!prepare_key_inference(target, cookie, checkpoint, was_pending, result, next, inference)) return S_OK;
         score_key_inference(next, inference);
+        if (!input_unchanged(checkpoint)) return S_OK;
         auto visibility = candidate_visibility_;
         if (next.registering() || next.forgetting() || persistence->protected_registration) {
             // Capture layout before changing a candidate back into the reading.
@@ -922,12 +933,14 @@ private:
         if (!diff) return S_OK;
         auto next = engine_;
         const Key single = diff > 0 ? Key{KeyCode::Space} : Key{KeyCode::Character, 'x'};
+        const auto checkpoint = input_checkpoint();
+        ScopedLearningRead permission([&] { return remote_learning_read_allowed(checkpoint, cookie); });
         for (int i = 0; i < std::abs(diff); ++i) {
             const auto result = next.handle(single);
-            if (!result.consumed) return S_OK;
+            if (!result.consumed || !input_unchanged(checkpoint)) return S_OK;
         }
         const auto status = apply(target, cookie, U"", next);
-        if (FAILED(status)) return status;
+        if (status != S_OK) return status;
         cancel_inference();
         engine_ = std::move(next);
         update_tsf_trace(diagnostic_state(target));
@@ -1005,9 +1018,20 @@ private:
             if (FAILED(status) && selection_request_ == request) clear_pending_pointer();
         } catch (...) { if (selection_request_ == request) clear_pending_pointer(); }
     }
+    bool suppress_candidate_text(TfEditCookie cookie, const InputCheckpoint& checkpoint) {
+        const bool editor = engine_.registering() || engine_.forgetting();
+        if (!editor && engine_.stage() != Stage::Selecting) return false;
+        const auto permission = composition_permission(checkpoint.context.Get(), checkpoint.composition.Get(), cookie);
+        if (!input_unchanged(checkpoint)) return true;
+        if (permits_personalization(permission) || (permission == InputPermission::Private && !editor)) return false;
+        candidates_.close();
+        if (input_unchanged(checkpoint)) cancel_unshown_editor();
+        return true;
+    }
     void refresh_candidates(TfEditCookie cookie, std::wstring_view notice = {}) noexcept {
         const InputPhaseTiming timing(InputTimingPhase::Candidates);
         const auto checkpoint = input_checkpoint();
+        if (notice.empty() && suppress_candidate_text(cookie, checkpoint)) return;
         candidates_.update(manager_.Get(), checkpoint.context.Get(), engine_, candidate_actions_,
             candidate_visibility_.visible(candidate_settings_), candidate_settings_.keys, notice, ui_settings_.font, ui_settings_.show_input_mode);
         if (!input_unchanged(checkpoint)) return;

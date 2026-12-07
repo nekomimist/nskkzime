@@ -14,6 +14,11 @@ std::string learning_client_id();
 UserDictionary read_user_dictionary(const std::filesystem::path&);
 // Header-only read: lets readers skip unchanged generations.
 std::uint64_t user_dictionary_revision(const std::filesystem::path&);
+// Two readings, each with an exact and generic scope of up to 32 candidates.
+// Each serialized event has at most four 4096-byte strings plus fixed fields.
+inline constexpr std::size_t learning_lookup_limit = 2 * 1024 * 1024 + 64 * 1024;
+std::string learning_lookup_request(std::span<const LookupKey> keys, std::u32string_view okuri);
+std::string learning_lookup_response(const UserDictionary&, std::string_view request);
 // Writers of every version share these rules, so processes running different
 // versions can update one file:
 // - Hold "<file>.lock" open without sharing while reading, changing and

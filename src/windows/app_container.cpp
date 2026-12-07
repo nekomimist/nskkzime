@@ -1,6 +1,7 @@
 #include "binary_layout.h"
 #include "app_container.h"
 #include "settings_file.h"
+#include "nskkzime/inference.h"
 #include <appmodel.h>
 #include <shlobj.h>
 #include <sddl.h>
@@ -92,6 +93,20 @@ DWORD check_peer(HANDLE pipe, bool server, const ProcessIdentity& expected) {
         need(CompareStringOrdinal(path.c_str(), -1, wanted.c_str(), -1, TRUE) == CSTR_EQUAL);
     }
     return pid;
+}
+std::size_t response_limit(std::string_view request) {
+    switch (broker_operation(request)) {
+    case BrokerOperation::Init: return container_response_limit;
+    case BrokerOperation::Inference: return inference_max_line;
+    case BrokerOperation::Learning: {
+        const auto body = decode_broker_request(request).body;
+        if (body.starts_with("GET1") || body.starts_with("WAT1")) return learning_max_bytes + 4;
+        if (body.starts_with("QRY1")) return learning_lookup_limit;
+        break;
+    }
+    default: break;
+    }
+    return 4; // SAME, STAL, FULL, OKAY, or the input-log status.
 }
 NativeHandle control_object(bool mutex, std::wstring_view instance) {
     need(instance.size() <= 192 && instance.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") == instance.npos);
@@ -189,7 +204,7 @@ std::string container_exchange(std::string_view request, ULONGLONG deadline, HAN
         // The broker may be starting or recreating its endpoint.
         const auto pipe = open_pipe(name, deadline, cancel, true); check_peer(pipe.get(), false, identity);
         send_frame(pipe.get(), request, container_request_limit, deadline, cancel);
-        auto response = receive_frame(pipe.get(), container_response_limit, deadline, cancel);
+        auto response = receive_frame(pipe.get(), response_limit(request), deadline, cancel);
         send_receipt(pipe.get(), deadline, cancel); return response;
     });
 }
@@ -283,6 +298,11 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
                 phase(ContainerPhase::Handle);
                 if (bootstrap) { auto received = diagnostic; received.event = ContainerEvent::BootstrapReceived; emit(observer, received); }
                 need(listener.peer.container.empty() || operation != BrokerOperation::Gui);
+                if (!listener.peer.container.empty() && operation == BrokerOperation::Learning) {
+                    const auto body = decode_broker_request(request).body;
+                    // Full learning snapshots are for desktop clients only.
+                    need(!body.starts_with("GET1") && !body.starts_with("WAT1"));
+                }
                 const auto deadline = GetTickCount64() + 30000;
                 const auto cancelled = [&] { return GetTickCount64() >= deadline || WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 ||
                     !pipe_peer_open(listener.pipe.get()); };
@@ -290,7 +310,7 @@ void serve_container(const std::vector<std::wstring>& packages, const ContainerH
                 check_deadline(deadline, stop);
                 if (!pipe_peer_open(listener.pipe.get())) throw Failure(ContainerReason::Cancelled); // The client stopped waiting.
                 phase(ContainerPhase::Write);
-                piped([&] { send_frame(listener.pipe.get(), response, container_response_limit, deadline, stop); });
+                piped([&] { send_frame(listener.pipe.get(), response, response_limit(request), deadline, stop); });
                 phase(ContainerPhase::Acknowledge);
                 piped([&] { receive_receipt(listener.pipe.get(), GetTickCount64() + 1000, stop); });
                 if (bootstrap) { diagnostic.event = ContainerEvent::BootstrapComplete; diagnostic.elapsed_ms = GetTickCount64() - started; emit(observer, diagnostic); }

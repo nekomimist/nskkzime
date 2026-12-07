@@ -35,6 +35,8 @@ public:
     std::vector<Candidate> lookup_scope(const LookupKey&, std::u32string_view okuri) const;
     std::optional<LearningEvent> forget_target(const LookupKey&, std::u32string_view, std::u32string_view) const override;
     std::optional<RerankBoost> rerank_boost(const LookupKey&) const override;
+    // Only the requested readings, their generic/exact suffixes and rerank boosts.
+    UserDictionary project(std::span<const LookupKey> keys, std::u32string_view okuri) const;
     std::string serialize() const;
     std::vector<LearningEvent> entries() const; // Key order, then candidate priority.
     std::string export_skk() const; // UTF-8; throws if a key cannot be represented losslessly.

@@ -64,6 +64,45 @@ int wmain(int argc, wchar_t** argv) {
     if (argc != 1) return 2;
     Files files; const auto file = files.root / L"user.nskkdb";
     const std::vector<std::pair<const char*, std::function<void()>>> cases = {
+        {"broker/return-only-requested-scopes-and-boost", [] {
+            UserDictionary source;
+            const std::string client(32, 'a');
+            const LookupKey key{U"12か", 'k'}, numeric{U"#か", 'k'}, other{U"べつ"};
+            const auto event = [](const LookupKey& reading, std::u32string suffix, std::u32string word) {
+                return LearningEvent{reading, std::move(suffix), {"", std::move(word)}};
+            };
+            source.apply(ImportRequest{client, 1, {
+                event(key, U"く", U"確定"), event(key, {}, U"共通"), event(key, U"け", U"別送り"),
+                event(numeric, U"く", U"#0"), event(other, {}, U"別アプリ")
+            }});
+            auto ranked = event(key, U"く", U"確定"); ranked.rerank_gap = 2.0;
+            source.apply({client, 2, ranked, DictionaryAction::Rerank});
+            const LookupKey keys[]{key, numeric};
+            const auto request = learning_lookup_request(keys, U"く");
+            const auto bytes = learning_lookup_response(source, request);
+            const auto view = UserDictionary::parse(bytes);
+            const auto numeric_words = view.lookup(numeric, U"く");
+            check(view.entries().size() == 3 && view.lookup(key, U"く").size() == 2 &&
+                  numeric_words.size() == 1 && numeric_words.front().text == U"#0" && view.lookup(other).empty() &&
+                  view.lookup_scope(key, U"け").empty(), "query returned the wrong scopes");
+            check(view.rerank_boost(key) && view.rerank_boost(key)->gap == 2.0 && view.revision() == 0 &&
+                  bytes.find(client) == std::string::npos && bytes.find(utf8(U"別アプリ")) == std::string::npos,
+                  "query contained unrelated dictionary data or writer metadata");
+            const LookupKey unrelated[]{key, other};
+            rejects([&] { learning_lookup_request(unrelated, {}); });
+            rejects([&] { learning_lookup_response(source, request + "x"); });
+            rejects([&] { learning_lookup_response(source, std::string_view(request).substr(0, request.size() - 1)); });
+        }},
+        {"broker/learning-read-permission-is-edit-local", [] {
+            check(!ScopedLearningRead::allowed(), "remote lookup allowed outside an edit");
+            {
+                ScopedLearningRead outer([] { return !ScopedLearningRead::allowed(); });
+                check(ScopedLearningRead::allowed(), "guard was inherited by its own callback");
+                { ScopedLearningRead nested([] { return false; }); check(!ScopedLearningRead::allowed(), "inner denial ignored"); }
+                check(ScopedLearningRead::allowed(), "outer guard was lost");
+            }
+            check(!ScopedLearningRead::allowed(), "remote lookup allowed after edit");
+        }},
         {"client/rerank-pending-overlay-sync-restart-and-boost-only-clear", [&] {
             const auto isolated = files.root / L"rerank.nskkdb";
             auto first = std::make_shared<LearningDictionary>(demo_dictionary(), isolated);

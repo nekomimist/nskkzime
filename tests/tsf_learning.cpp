@@ -74,8 +74,16 @@ int wmain(int argc, wchar_t** argv) {
         // Each successful commit below must preserve the one permitted event.
         for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
             context.Attach(new test_host::Context); context->input_scope = scope;
-            type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE); key(keys.Get(), context.Get(), VK_RETURN);
+            type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
+            if (scope != IS_PRIVATE) check(!host->ui, "masked field published candidates");
+            key(keys.Get(), context.Get(), VK_RETURN);
         }
+        context.Attach(new test_host::Context);
+        type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
+        check(host->ui != nullptr, "ordinary field did not present candidates");
+        context->input_scope = IS_NUMERIC_PIN; context->notify();
+        check(!host->ui, "masking an active field kept its candidate list");
+        key(keys.Get(), context.Get(), VK_RETURN);
         {
             context.Attach(new test_host::Context); context->input_scope = IS_PRIVATE;
             const auto origin = test_host::transitory_context(context.Get());
@@ -236,7 +244,7 @@ int wmain(int argc, wchar_t** argv) {
         key(keys.Get(), context.Get(), VK_ESCAPE); key(keys.Get(), context.Get(), VK_ESCAPE);
         until([&] { return read_user_dictionary(file).revision() == 8; });
         check(read_user_dictionary(file).lookup({U"かんじ"}).empty(), "unknown-scope deletion not saved");
-        for (const auto status : {E_FAIL, S_FALSE}) { // Failed or mixed scope values are also not a protected field.
+        for (const auto status : {E_FAIL, S_FALSE}) {
             context.Attach(new test_host::Context); context->scope_value_status = status;
             type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE); key(keys.Get(), context.Get(), VK_RETURN);
         }
@@ -246,32 +254,32 @@ int wmain(int argc, wchar_t** argv) {
             type(keys.Get(), origin.Get(), "Kanji"); key(keys.Get(), origin.Get(), VK_SPACE); key(keys.Get(), origin.Get(), VK_RETURN);
             check(context->composition->ended && origin->doc->text.empty(), "unknown parent learning did not edit the parent");
         }
-        until([&] { return read_user_dictionary(file).revision() == 11; });
+        until([&] { return read_user_dictionary(file).revision() == 9; });
         context.Attach(new test_host::Context);
         type(keys.Get(), context.Get(), "/99"); key(keys.Get(), context.Get(), VK_SPACE);
         check(context->doc->text == L"９９", "numeric display leaked a template");
         context->doc->reject_write = true;
         check(!key(keys.Get(), context.Get(), '3'), "failed numeric conversion consumed selection");
-        Sleep(300); check(read_user_dictionary(file).revision() == 11, "failed numeric conversion learned");
+        Sleep(300); check(read_user_dictionary(file).revision() == 9, "failed numeric conversion learned");
         context->doc->reject_write = false; check(key(keys.Get(), context.Get(), '3'), "numeric conversion retry failed");
         check(context->doc->text == L"九九", "numeric candidate did not commit expanded text");
-        until([&] { return read_user_dictionary(file).revision() == 12; });
+        until([&] { return read_user_dictionary(file).revision() == 10; });
         check(read_user_dictionary(file).lookup({U"#"})[0].text == U"#2" && read_user_dictionary(file).lookup({U"99"}).empty(),
             "numeric TSF learning saved a concrete number");
         context.Attach(new test_host::Context); type(keys.Get(), context.Get(), "/98"); key(keys.Get(), context.Get(), VK_SPACE);
         check(context->doc->text == L"九八", "numeric preference did not transfer to another number");
         type(keys.Get(), context.Get(), "Xyes"); context->doc->reject_write = true;
         check(!key(keys.Get(), context.Get(), VK_RETURN), "failed numeric delete consumed Enter");
-        Sleep(300); check(read_user_dictionary(file).revision() == 12, "failed numeric delete persisted");
+        Sleep(300); check(read_user_dictionary(file).revision() == 10, "failed numeric delete persisted");
         context->doc->reject_write = false; check(key(keys.Get(), context.Get(), VK_RETURN), "numeric delete retry failed");
         check(context->doc->text == L"98", "numeric delete did not restore original reading");
         key(keys.Get(), context.Get(), VK_SPACE); check(context->doc->text == L"９８", "numeric delete retained learned format");
         key(keys.Get(), context.Get(), VK_ESCAPE); key(keys.Get(), context.Get(), VK_ESCAPE);
-        until([&] { return read_user_dictionary(file).revision() == 13; });
+        until([&] { return read_user_dictionary(file).revision() == 11; });
         check(read_user_dictionary(file).lookup({U"#"}).empty(), "numeric template was not deleted");
         context.Attach(new test_host::Context); context->input_scope = IS_PASSWORD;
         type(keys.Get(), context.Get(), "/97"); key(keys.Get(), context.Get(), VK_SPACE); key(keys.Get(), context.Get(), '3');
-        Sleep(300); check(read_user_dictionary(file).revision() == 13, "private numeric selection learned");
+        Sleep(300); check(read_user_dictionary(file).revision() == 11, "private numeric selection learned");
         context.Attach(new test_host::Context); type(keys.Get(), context.Get(), "Q99en"); key(keys.Get(), context.Get(), VK_SPACE);
         check(context->doc->text == L"九十九円", "Q numeric kana input failed in TSF");
         key(keys.Get(), context.Get(), VK_ESCAPE); key(keys.Get(), context.Get(), VK_ESCAPE);
@@ -355,7 +363,7 @@ int wmain(int argc, wchar_t** argv) {
                 "permission reentry changed text or restored stale UI");
             context->scope_query = {};
         }
-        check(read_user_dictionary(file).revision() == 13, "UI recovery, protected notices or permission reentry persisted input");
+        check(read_user_dictionary(file).revision() == 11, "UI recovery, protected notices or permission reentry persisted input");
         service->Deactivate(); keys.Reset(); service.Reset(); factory.Reset(); host.Reset(); context.Reset();
         std::cout << "PASS cached TSF learning, transactional registration, immediate reuse, recursive cancel, private and unknown scopes, focus/UI failure\n";
         result = 0;

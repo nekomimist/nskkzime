@@ -6,6 +6,7 @@
 #include "tsf_mode_host.h"
 #include "candidate_ui.h"
 #include "inference_client.h"
+#include "learning_client.h"
 #include <userenv.h>
 #include <aclapi.h>
 #include <algorithm>
@@ -464,8 +465,8 @@ int container_test(bool denied, bool real_model) {
         session.type("s"); check(session.context->doc->text == L"感じ", "ASDF shortcut"); session.wait(500);
     }
     {
-        // Reactivation only confirms the settings; another writer's save then
-        // arrives through the broker's wait, without polling.
+        // Reactivation only confirms the settings. A later lookup sees
+        // another writer's saved word without downloading its dictionary.
         std::shared_ptr<const ContainerConfiguration> first;
         { Session session; first = container_configuration(); }
         Session session; const auto config = container_configuration();
@@ -475,6 +476,7 @@ int container_test(bool denied, bool real_model) {
         request.event.rerank_gap = 4.0;
         check(container_operation(BrokerOperation::Learning, config->generation, encode_learning(request), GetTickCount64() + 1500, cancel.get()) == "OKAY",
             "external container write");
+        const ScopedLearningRead allow_lookup([] { return true; });
         const auto dictionary = container_runtime_dictionary(); const auto end = GetTickCount64() + 3000; bool seen = false;
         while (!seen && GetTickCount64() < end) { seen = !dictionary->lookup({U"ちょうき", 0}).empty(); Sleep(10); }
         check(seen, "AppContainer missed another writer's save");
@@ -491,6 +493,7 @@ int container_test(bool denied, bool real_model) {
         Session session; session.type("/99"); session.key(VK_SPACE); session.key(VK_SPACE); session.key(VK_SPACE);
         check(session.context->doc->text == L"九九" && session.host->ui, "broker numeric candidates did not expand");
         session.type("d"); session.wait(500);
+        const ScopedLearningRead allow_lookup([] { return true; });
         check(container_runtime_dictionary()->lookup({U"#"})[0].text == U"#2", "broker saved expanded numeric spelling");
     }
     {
@@ -514,6 +517,18 @@ int container_test(bool denied, bool real_model) {
         Session session; session.context->input_scope = IS_PASSWORD; session.type("Himitsu"); session.key(VK_SPACE); session.wait();
         check(session.context->queued.empty(), "protected field sent inference");
     }
+    for (auto scope : {IS_TEXT, IS_PASSWORD, IS_PRIVATE}) {
+        Session session;
+        session.context->input_scope = scope;
+        session.type("Kanji"); session.key(VK_SPACE);
+        check(session.context->doc->text == (scope == IS_TEXT ? L"感じ" : L"漢字"), "personal dictionary scope policy");
+    }
+    for (auto status : {S_FALSE, E_FAIL}) {
+        Session session;
+        session.context->scope_value_status = status;
+        session.type("Kanji"); session.key(VK_SPACE);
+        check(session.context->doc->text == L"漢字", "ambiguous input scope used remote learning");
+    }
     {
         Session session;
         const auto config = container_configuration();
@@ -527,6 +542,12 @@ int container_test(bool denied, bool real_model) {
         rejected = false;
         try { container_operation(BrokerOperation::Gui, config->generation, "settings", GetTickCount64() + 1500, cancel.get()); } catch (...) { rejected = true; }
         check(rejected, "AppContainer launched desktop GUI");
+        for (const auto& full_snapshot : {snapshot_request(0), learning_wait_request(0)}) {
+            rejected = false;
+            try { (void)container_operation(BrokerOperation::Learning, config->generation, full_snapshot, GetTickCount64() + 1500, cancel.get()); }
+            catch (...) { rejected = true; }
+            check(rejected, "AppContainer received a full personal dictionary");
+        }
     }
     CoUninitialize(); return 0;
 }
@@ -621,7 +642,8 @@ int wmain(int argc, wchar_t** argv) {
         AppSettings settings{{dict}, true}; settings.candidates = {3, CandidateKeys::Asdfjkl};
         settings.off_key_exclusions = {L"app_container_tests.exe"};
         settings.zenz.enabled = true; settings.zenz.model = root / L"fixture.gguf";
-        settings.zenz.server = std::filesystem::path(executable).parent_path() / L"nkkz-ime-server.exe";
+        settings.zenz.server = real_model ? std::filesystem::path(executable).parent_path() / L"nkkz-ime-server.exe" :
+            std::filesystem::path(executable);
         settings.zenz.timeout_ms = 3000; settings.zenz.policy.rerank = true; settings.zenz.policy.score_timeout_ms = 3000;
         // The fixture scores in 5 ms: wait for it through the broker. The real
         // model may need a cold start, so that case keeps the asynchronous path.
@@ -744,7 +766,8 @@ int wmain(int argc, wchar_t** argv) {
                 failed |= kind == "request_failed" && event.at("phase") == "handle";
                 degraded |= kind == "snapshot_ready" && event.at("failed_sources") == 1;
                 check(!event.contains("request") && !event.contains("response"), "diagnostics included input payload");
-                check(!(kind == "request_failed" && event.at("operation") == "LRN1/WAT1"), "closed learning wait logged as a failure");
+                if (kind == "request_failed" && event.at("operation") == "LRN1/WAT1")
+                    check(event.at("reason") == "validation", "closed learning wait logged as a failure");
                 check(!(kind == "request_failed" && event.at("operation") == "INF1" && event.at("client_pid") == GetCurrentProcessId()),
                     "abandoned inference logged as a failure");
             }

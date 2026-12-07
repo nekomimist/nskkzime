@@ -25,6 +25,18 @@ struct Broker {
     std::string snapshot_generation;
     bool snapshot_learning = false;
     std::unique_ptr<InputLog> logger;
+    std::mutex user_dictionary_mutex;
+    std::filesystem::path user_dictionary_file;
+    std::optional<UserDictionary> user_dictionary;
+    std::string lookup(const std::filesystem::path& file, std::string_view query) {
+        const std::lock_guard lock(user_dictionary_mutex);
+        if (!user_dictionary || user_dictionary_file != file || user_dictionary->revision() != user_dictionary_revision(file)) {
+            auto current = read_user_dictionary(file);
+            user_dictionary_file = file;
+            user_dictionary = std::move(current);
+        }
+        return learning_lookup_response(*user_dictionary, query);
+    }
     std::string snapshot(const SettingsConfiguration& config, const std::string& id) {
         // Only configured paths are opened; no file path comes from a client.
         const std::lock_guard lock(snapshot_mutex);
@@ -77,7 +89,8 @@ struct Broker {
         if (operation == BrokerOperation::Learning) {
             if (!learning_allowed(config, id)) throw std::runtime_error("learning disabled");
             const auto& file = runtime.user_file;
-            // Snapshots come from the saved file, so polling containers never keep the helper alive.
+            if (body.starts_with("QRY1")) return lookup(file, body);
+            // Full snapshots are available only on the desktop endpoint.
             if (body.size() == 12 && body.starts_with("GET1")) return learning_snapshot_response(file, body);
             if (body.size() == 12 && body.starts_with("WAT1")) {
                 auto response = learning_wait_response(file, body, cancelled);

@@ -47,15 +47,25 @@ void capture_tests() {
     }
     for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
         Field f(L"秘密対象秘密", 2, 4); f.context->input_scope = scope; const auto v = f.capture();
-        check(v.permission == InputPermission::Restricted && !v.available && !f.context->doc->reads, "protected scope read text");
+        const auto expected = scope == IS_PRIVATE ? InputPermission::Private : InputPermission::Masked;
+        check(v.permission == expected && !v.available && !f.context->doc->reads, "protected scope read text");
     }
     for (const auto hr : {S_FALSE, E_FAIL}) {
         Field f(L"前語後", 1, 2); f.context->scope_value_status = hr; const auto v = f.capture();
-        check(v.permission == InputPermission::Unknown && !v.available && !f.context->doc->reads, "unknown/mixed scope read text");
+        check(v.permission == InputPermission::Unavailable && !v.available && !f.capture(true).available &&
+            !f.context->doc->reads, "failed or mixed scope allowed context access");
     }
     {
         Field f(L"前語後", 1, 2); f.context->unknown_scope = true;
         check(!f.capture().available && !f.context->doc->reads, "missing scope read text");
+    }
+    {
+        Field f(L"前語後", 1, 2); f.context->app_property_status = S_FALSE;
+        check(f.capture(true).permission == InputPermission::Unsupported, "unsupported app property misclassified");
+        f.context->app_property_status = E_FAIL; f.context->doc->reads = 0;
+        const auto value = f.capture(true);
+        check(value.permission == InputPermission::Unavailable && !value.available && !f.context->doc->reads,
+            "property error allowed context access");
     }
     for (const bool before : {true, false}) {
         Field f(L"前語後", 1, 2);
@@ -79,13 +89,13 @@ void capture_tests() {
         Field f(std::wstring(L"前語") + bad, 1, 2); const auto v = f.capture();
         check(!v.available && v.before.empty() && v.after.empty(), "invalid text exposed partial context");
     }
-    check(surrounding_text(nullptr, nullptr, 0).permission == InputPermission::Unknown, "missing target");
+    check(surrounding_text(nullptr, nullptr, 0).permission == InputPermission::Unavailable, "missing target");
     check(!surrounding_text(nullptr,nullptr,0,true).available,"opt-in accepted a missing target");
-    for (const auto status : {S_OK,S_FALSE,E_FAIL}) {
+    {
         Field f(L"前😀対象後🍣",3,5);
-        f.context->unknown_scope=status==S_OK;f.context->scope_value_status=status;
+        f.context->unknown_scope=true;
         const auto value=f.capture(true);
-        check(value.available&&value.permission==InputPermission::Unknown&&value.contains_unknown_scope&&
+        check(value.available&&value.permission==InputPermission::Unsupported&&value.contains_unknown_scope&&
               value.before==U"前😀"&&value.after==U"後🍣","opt-in failed to preserve actual scope or exclude the target");
         f.context->doc->reads=0;
         check(!f.capture().available&&!f.context->doc->reads,"context opt-in persisted outside its request");
@@ -109,8 +119,8 @@ void capture_tests() {
         };
         check(!f.capture().available&&!f.context->doc->reads,"unknown adjacent scope read without opt-in");
         const auto value=f.capture(true);
-        check(value.available&&value.permission==InputPermission::Allowed&&value.contains_unknown_scope&&
-              value.before==U"前"&&value.after==U"後","unknown adjacent scope lost persistence restriction");
+        check(!value.available&&value.permission==InputPermission::Allowed&&!f.context->doc->reads,
+              "mixed adjacent scope exposed context with opt-in");
     }
     {
         Field f(std::wstring(90,L'前')+L"語"+std::wstring(90,L'後'),90,91);f.context->unknown_scope=true;
