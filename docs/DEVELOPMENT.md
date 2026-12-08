@@ -147,8 +147,7 @@ CIではモデルを取得しないため、実モデルを使うテストはス
 作成してZIPとチェックサムを添付する。モデル・SKK辞書・個人の設定・学習データは公開しない。
 
 Scoop bucketの `nskkzime.json` は、このReleaseのZIPとチェックサムを参照する。
-bucketの既存の自動更新に通常リリースを追従させる。対話的なUAC、使用中のDLL、Scoopの
-install/update/uninstallとWindows検索での実入力は、公開前にクリーンなWindowsでも確認する。
+bucketの既存の自動更新に通常リリースを追従させる。
 
 ## 評価と比較
 
