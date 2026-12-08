@@ -65,11 +65,13 @@ bool apply_inference_result(Engine& engine, const PlannedInference& plan, const 
     for (const auto score : response.scores) if (!std::isfinite(score)) return false;
     const auto best = response.scores.empty() ? 0.0f : *std::max_element(response.scores.begin(),response.scores.end());
     const bool long_reading = plan.purpose == InferencePurpose::LongReading;
+    const auto katakana_reading = katakana(plan.request.reading);
+    const bool dictionary_miss = engine.candidates().empty(); // Exhausted dictionary candidates are still in the list.
     std::vector<Candidate> candidates;
     for (std::size_t i=0; i<response.candidates.size(); ++i) {
         const auto& word = response.candidates[i];
         if ((!response.scores.empty() && best-response.scores[i] > policy.max_score_gap) || word == plan.request.reading ||
-            word == katakana(plan.request.reading) || word.find(U'\ufffd') != word.npos) continue;
+            (word == katakana_reading && !(dictionary_miss && i == 0)) || word.find(U'\ufffd') != word.npos) continue;
         const bool learn = !long_reading && policy.learn_fallback && plan.request.reading.size() < 10 && word.size() < 10;
         candidates.push_back({"generated:"+std::to_string(response.id)+":"+std::to_string(i),word,U"zenz",
             long_reading ? CandidateSource::GeneratedLong : CandidateSource::GeneratedFallback,learn ? LearningPolicy::Learn : LearningPolicy::DoNotLearn});

@@ -121,13 +121,16 @@ def promote(words, scores, threshold=1.0):
     return order
 
 
-def filtered_generation(kana, words, scores, gap=8.0):
+def filtered_generation(kana, words, scores, gap=8.0, *, dictionary_miss=False):
     if len(words) != len(scores):
         raise ValueError("Generation score count mismatch")
     best = max(scores, default=0)
     result = []
-    for word, score in zip(words, scores):
-        if word not in (kana, katakana(kana)) and "\ufffd" not in word and best - score <= gap and word not in result:
+    katakana_reading = katakana(kana)
+    for index, (word, score) in enumerate(zip(words, scores)):
+        if word == katakana_reading and not (dictionary_miss and index == 0):
+            continue
+        if word != kana and "\ufffd" not in word and best - score <= gap and word not in result:
             result.append(word)
     return result
 
@@ -403,7 +406,8 @@ def evaluate(args):
                             if operation == "score" and usable:
                                 order = promote(words, sample["response"]["scores"])
                             elif operation == "convert" and usable:
-                                filtered = filtered_generation(case["kana"], sample["response"]["candidates"], sample["response"]["scores"])
+                                filtered = filtered_generation(case["kana"], sample["response"]["candidates"],
+                                                               sample["response"]["scores"], dictionary_miss=not words)
                                 order = merge(filtered, words) if len(case["kana"]) >= 10 else merge(words, filtered)
                             emit(dict(id=case["id"], corpus=case["corpus"], operation=operation, context=mode, round=round_id,
                                       kana=case["kana"], left=left, right=right, gold=case["gold"], dictionary=words,

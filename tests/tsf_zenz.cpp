@@ -91,6 +91,8 @@ int wmain(int argc,wchar_t** argv) {
         {std::ofstream output(dictionary,std::ios::binary);output<<"かいとう /回答/解答/解凍/\nきょうはいいてんきですね /旧候補/\n";}
         settings.dictionaries={dictionary};settings.zenz.policy.rerank=true;settings.zenz.policy.score_timeout_ms=1000;
         settings.zenz.policy.rerank_wait_ms=0;save_settings(file,settings);
+        {Session s(factory.Get(), L"リンクを開く既定の"); s.start("Burauza"); s.complete(); s.key(VK_RETURN);
+         check(s.context->doc->text == L"リンクを開く既定のブラウザ", "top katakana on dictionary miss did not commit");}
         {Session s(factory.Get(),L"試験問題の");s.start();check(s.context->doc->text==L"試験問題の回答","dictionary was not immediately available");
          s.complete();check(s.context->doc->text==L"試験問題の解答","real model score did not promote best candidate");}
         settings.zenz.policy.rerank_wait_ms=1000;save_settings(file,settings);

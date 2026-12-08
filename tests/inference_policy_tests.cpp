@@ -173,6 +173,42 @@ int main() {
             s.after.defer_registration(); s.after.handle({KeyCode::Cancel}); before=s.after; result=s.after.handle({KeyCode::Space});
             check(plan_inference(before,s.after,result,policy).has_value(),"fresh conversion cannot generate");
         }},
+        {"policy/katakana-requires-dictionary-miss-and-first-generated-rank",[] {
+            const auto dictionary = std::make_shared<MemoryDictionary>();
+            for (const auto long_min : {0u, 4u}) {
+                InferencePolicy policy; policy.long_min_length = long_min;
+                auto s = start("Burauza", dictionary);
+                const auto plan = plan_inference(s.before, s.after, s.result, policy).value();
+                s.after.defer_registration();
+                auto lower_rank = s.after;
+                check(apply_inference_result(s.after, plan, {1, {U"ブラウザ", U"閲覧ソフト"}, {0, -1}}, policy),
+                    "no candidates on dictionary miss");
+                check(s.after.candidates().size() == 2 && s.after.handle({KeyCode::Enter}).committed == U"ブラウザ",
+                    "top katakana was not selectable on dictionary miss");
+                check(apply_inference_result(lower_rank, plan, {1, {U"ぶらうざ", U"ブラウザ", U"閲覧ソフト"}, {0, -1, -2}}, policy)
+                    && lower_rank.candidates().size() == 1 && lower_rank.composition_text() == U"閲覧ソフト",
+                    "filtering the first result exposed lower-ranked katakana");
+            }
+        }},
+        {"policy/katakana-excluded-on-long-dictionary-hit-and-exhaustion",[] {
+            const auto dictionary = std::make_shared<MemoryDictionary>();
+            dictionary->add({U"ばぐ"}, {{"gear", U"馬具", {}}});
+            InferencePolicy policy; policy.long_min_length = 2;
+            auto s = start("Bagu", dictionary);
+            const auto long_plan = plan_inference(s.before, s.after, s.result, policy).value();
+            const InferenceResponse response{1, {U"バグ"}, {0}};
+            check(!apply_inference_result(s.after, long_plan, response, policy) && s.after.composition_text() == U"馬具",
+                "long generation displaced a dictionary hit with katakana");
+            policy.long_min_length = 0;
+            s = start("Bagu", dictionary);
+            const auto before = s.after;
+            const auto exhausted = s.after.handle({KeyCode::Space});
+            const auto fallback = plan_inference(before, s.after, exhausted, policy).value();
+            s.after.defer_registration();
+            check(exhausted.candidates_exhausted && !apply_inference_result(s.after, fallback, response, policy)
+                && s.after.candidates().size() == 1 && s.after.composition_text() == U"馬具",
+                "exhausting dictionary candidates exposed katakana");
+        }},
         {"policy/fallback-learning-opt-in-short-only",[] {
             for(const bool enabled:{false,true}) {
                 auto s=start("Mikan"); InferencePolicy policy; policy.learn_fallback=enabled;
