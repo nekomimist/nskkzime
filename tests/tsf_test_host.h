@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,6 +30,7 @@ public:
     ComPtr<ITfThreadMgrEventSink> events;
     ComPtr<ITfDocumentMgr> focused_document;
     ComPtr<ITfUIElement> ui;
+    std::map<DWORD, ComPtr<ITfUIElement>> ui_elements;
     bool reject_ui = false;
     BOOL show_ui = FALSE;
     DWORD ui_id = 0;
@@ -56,17 +58,21 @@ public:
     HRESULT STDMETHODCALLTYPE UnadviseSink(DWORD) override { ++unadvises; events.Reset(); return S_OK; }
     HRESULT STDMETHODCALLTYPE BeginUIElement(ITfUIElement* value, BOOL* show, DWORD* id) override {
         if (reject_ui) return E_FAIL;
-        if (ui) return E_UNEXPECTED;
         ui = value; *show = show_ui; *id = ++ui_id; ++ui_begins;
+        ui_elements.emplace(*id, ui);
         if (ui_begin_query) ui_begin_query();
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE UpdateUIElement(DWORD id) override { if (!ui || id != ui_id) return E_INVALIDARG; ++ui_updates; return S_OK; }
+    HRESULT STDMETHODCALLTYPE UpdateUIElement(DWORD id) override { if (!ui_elements.contains(id)) return E_INVALIDARG; ++ui_updates; return S_OK; }
     HRESULT STDMETHODCALLTYPE EndUIElement(DWORD id) override {
-        if (!ui || id != ui_id) return E_INVALIDARG;
-        ui.Reset(); ++ui_ends; if (ui_end_query) ui_end_query(); return S_OK;
+        if (!ui_elements.erase(id)) return E_INVALIDARG;
+        if (ui_elements.empty()) ui.Reset(); else ui = ui_elements.rbegin()->second;
+        ++ui_ends; if (ui_end_query) ui_end_query(); return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetUIElement(DWORD id, ITfUIElement** out) override { if (id != ui_id) return E_INVALIDARG; return ui.CopyTo(out); }
+    HRESULT STDMETHODCALLTYPE GetUIElement(DWORD id, ITfUIElement** out) override {
+        const auto it = ui_elements.find(id);
+        return it == ui_elements.end() ? E_INVALIDARG : it->second.CopyTo(out);
+    }
     UNUSED_METHOD(EnumUIElements, IEnumTfUIElements**)
     UNUSED_METHOD(Activate, TfClientId*)
     UNUSED_METHOD(Deactivate)

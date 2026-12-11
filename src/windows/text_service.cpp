@@ -265,7 +265,7 @@ public:
         *eaten = FALSE;
         // Visual cleanup also covers keys we pass through (notably IME-off
         // typing). It never consumes the key or advances the input engine.
-        dismiss_mode_indicator();
+        if (!mode_notice_.has_restriction()) dismiss_mode_indicator();
         if (!manager_ || !editable(context)) return S_OK;
         configure_container();
         const auto target = editing_context(context);
@@ -452,9 +452,13 @@ public:
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context, TfLayoutCode code, ITfContextView*) override {
+    HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext* context, TfLayoutCode code, ITfContextView* view) override {
         TsfDiagnosticScope diagnostic(diagnostics_, TsfEvent::LayoutChange, diagnostic_state(context));
         if (context != composition_state_.context.Get() || !composition_state_.composition) return S_OK;
+        const ComPtr<TextService> self(this);
+        const auto before_layout = input_checkpoint();
+        mode_notice_.restriction_layout(context, code, view);
+        if (!input_unchanged(before_layout)) return S_OK;
         candidates_.invalidate_position();
         if (code == TF_LC_DESTROY) {
             cancel_inference();
@@ -465,7 +469,6 @@ public:
         if (layout_pending_) return S_OK;
         try {
             const auto generation = layout_generation_;
-            const ComPtr<TextService> self(this);
             layout_pending_ = true;
             const auto status = request_edit(context, client_, TF_ES_ASYNC | TF_ES_READ,
                 [self, generation](TfEditCookie cookie) {
@@ -776,14 +779,20 @@ private:
         }
         return true;
     }
+    struct Restriction {
+        InputPermission permission = InputPermission::Unavailable;
+        const wchar_t* action = nullptr;
+        std::wstring message() const {
+            return std::wstring(permission == InputPermission::Unavailable ?
+                L"入力属性を確認できないため、" : L"保護された入力欄のため、") + action;
+        }
+    };
     struct KeyPersistence {
         bool starting_registration = false, starting_forget = false;
         InputPermission permission = InputPermission::Unavailable;
         ComPtr<ITfRange> write_range;
         bool allowed() const { return permits_personalization(permission); }
-        bool protected_registration() const {
-            return starting_registration && (permission == InputPermission::Private || permission == InputPermission::Masked);
-        }
+        bool blocked_registration() const { return starting_registration && !allowed(); }
         const wchar_t* reason() const {
             return permission == InputPermission::Unavailable ? L"変換範囲の入力属性を確認できません" : L"パスワードまたはプライベート入力欄";
         }
@@ -817,6 +826,7 @@ private:
         std::optional<PlannedInference> plan;
         std::optional<SurroundingText> text;
         std::optional<std::pair<InferenceRequest, InferenceResponse>> scored;
+        Restriction restriction;
         bool promoted = false, log_scored = false;
     };
     bool prepare_key_inference(ITfContext* target, TfEditCookie cookie, const InputCheckpoint& checkpoint,
@@ -831,7 +841,9 @@ private:
         if (!input_unchanged(checkpoint)) return false;
         if (!permits_personalization(permission)) {
             inference.plan.reset();
-            set_inference_status(this, L"推論: 保護された入力欄のため送信しません");
+            inference.restriction = {permission, L"推論を省略しました"};
+            set_inference_status(this, permission == InputPermission::Unavailable ?
+                L"推論: 入力属性を確認できないため送信しません" : L"推論: 保護された入力欄のため送信しません");
             return true;
         }
         next.defer_registration();
@@ -902,7 +914,11 @@ private:
             const auto range = composition_range(accepted.composition.Get());
             if (!input_unchanged(accepted)) return;
             auto text = surrounding_text(accepted.context.Get(), range.Get(), cookie, inference_state_.allow_unknown_context);
-            if (!input_unchanged(accepted) || !inference_state_.client || !permits_personalization(text.permission)) return;
+            if (!input_unchanged(accepted) || !inference_state_.client) return;
+            if (!permits_personalization(text.permission)) {
+                inference.restriction = {text.permission, L"推論を省略しました"};
+                return;
+            }
             // A slow synchronous score already used the earlier context.
             if (inference.deadline && text != *inference.text) return;
             if (!inference_state_.submit(std::move(*inference.plan), std::move(text), accepted, inference.deadline)) return;
@@ -933,7 +949,7 @@ private:
         score_key_inference(next, inference);
         if (!input_unchanged(checkpoint)) return S_OK;
         auto visibility = candidate_visibility_;
-        if (next.registering() || next.forgetting() || persistence->protected_registration()) {
+        if (next.registering() || next.forgetting() || persistence->blocked_registration()) {
             // Capture layout before changing a candidate back into the reading.
             // This also works with a delayed candidate list or a dictionary miss.
             candidates_.locate(target, checkpoint.composition.Get(), cookie, checkpoint.session, true);
@@ -958,11 +974,33 @@ private:
             if (!input_unchanged(accepted)) return S_OK;
         }
         persist_key_result(result, *persistence);
-        refresh_candidates(cookie, persistence->protected_registration() ? L"保護された入力欄のため、単語登録を行いません。" : L"");
+        Restriction restriction;
+        refresh_candidates(cookie, {}, &restriction);
         if (checkpoint.same_composition(accepted)) report_key_score(cookie, accepted, inference);
         publish_key_mode(target, mode_changed, accepted.revision, indicator_request);
         if (input_unchanged(accepted) && checkpoint.same_composition(accepted)) submit_key_inference(inference, accepted, cookie);
+        if (!input_unchanged(accepted)) return status;
+        if (!persistence->allowed() && (persistence->starting_registration || result.registration))
+            restriction = {persistence->permission, L"単語登録を中止しました"};
+        else if (!persistence->allowed() && (persistence->starting_forget || result.forgetting))
+            restriction = {persistence->permission, L"学習語の削除を中止しました"};
+        else if (!restriction.action && !persistence->allowed() && (result.learning || result.rerank_learning) &&
+                 dictionary_ && dictionary_->registration_allowed())
+            restriction = {persistence->permission, L"学習を省略しました"};
+        if (!restriction.action) restriction = inference.restriction;
+        if (restriction.action) show_restriction(target, cookie, accepted, restriction, persistence->blocked_registration());
         return status;
+    }
+    void show_restriction(ITfContext* target, TfEditCookie cookie, const InputCheckpoint& accepted,
+                          const Restriction& restriction, bool registration) noexcept {
+        try {
+            const auto message = restriction.message();
+            const auto focus = focus_generation_;
+            const bool shown = mode_notice_.show(*this, target, message, !accepted.composition);
+            // Retain the existing registration notice on hosts that only expose the composition anchor.
+            if (!shown && registration && key_foreground_ && focus == focus_generation_ && input_unchanged(accepted))
+                refresh_candidates(cookie, message);
+        } catch (...) { /* A notification must not affect an accepted key. */ }
     }
     void clear_pending_pointer() noexcept {
         ++selection_request_;
@@ -1066,20 +1104,35 @@ private:
             if (FAILED(status) && selection_request_ == request) clear_pending_pointer();
         } catch (...) { if (selection_request_ == request) clear_pending_pointer(); }
     }
-    bool suppress_candidate_text(TfEditCookie cookie, const InputCheckpoint& checkpoint) {
+    bool suppress_candidate_text(TfEditCookie cookie, const InputCheckpoint& checkpoint, Restriction* restriction = nullptr) {
         const bool editor = engine_.registering() || engine_.forgetting();
-        if (!editor && engine_.stage() != Stage::Selecting) return false;
+        if (!editor && engine_.stage() != Stage::Selecting) { candidate_restriction_reported_ = false; return false; }
         const auto permission = composition_permission(checkpoint.context.Get(), checkpoint.composition.Get(), cookie);
         if (!input_unchanged(checkpoint)) return true;
-        if (permits_personalization(permission) || (permission == InputPermission::Private && !editor)) return false;
+        if (permits_personalization(permission) || (permission == InputPermission::Private && !editor)) {
+            candidate_restriction_reported_ = false;
+            return false;
+        }
+        if (!editor && restriction && !candidate_restriction_reported_ && candidate_visibility_.visible(candidate_settings_)) {
+            *restriction = {permission, L"候補一覧を非表示にしました"};
+            candidate_restriction_reported_ = true;
+        }
         candidates_.close();
-        if (input_unchanged(checkpoint)) cancel_unshown_editor();
+        if (editor && input_unchanged(checkpoint)) {
+            const bool registration = engine_.registering();
+            if (registration) engine_.abandon_registration();
+            else engine_.cancel_forgetting();
+            // The deliberate cancellation advances the revision. Present its reason
+            // here, while this field still owns the accepted key and composition.
+            if (restriction) show_restriction(checkpoint.context.Get(), cookie, input_checkpoint(),
+                {permission, registration ? L"単語登録を中止しました" : L"学習語の削除を中止しました"}, registration);
+        }
         return true;
     }
-    void refresh_candidates(TfEditCookie cookie, std::wstring_view notice = {}) noexcept {
+    void refresh_candidates(TfEditCookie cookie, std::wstring_view notice = {}, Restriction* restriction = nullptr) noexcept {
         const InputPhaseTiming timing(InputTimingPhase::Candidates);
         const auto checkpoint = input_checkpoint();
-        if (notice.empty() && suppress_candidate_text(cookie, checkpoint)) return;
+        if (notice.empty() && suppress_candidate_text(cookie, checkpoint, restriction)) return;
         candidates_.update(manager_.Get(), checkpoint.context.Get(), engine_, candidate_actions_,
             candidate_visibility_.visible(candidate_settings_), candidate_settings_.keys, notice, ui_settings_.font, ui_settings_.show_input_mode);
         if (!input_unchanged(checkpoint)) return;
@@ -1148,14 +1201,17 @@ private:
     }
     void detach_composition() noexcept override {
         trace_tsf(TsfEvent::DetachComposition);
+        const auto notice_request = mode_notice_.request();
         cancel_focus_finish(TsfReason::Inactive); ++focus_generation_;
         candidate_visibility_.reset();
+        candidate_restriction_reported_ = false;
         ++composition_state_.session; cancel_inference();
         clear_context_preview(this);
         ++layout_generation_; layout_pending_ = false;
         clear_pending_pointer();
         candidates_.close(); underline_.hide();
         composition_state_.release_context();
+        if (mode_notice_.request() == notice_request && mode_notice_.has_restriction()) mode_notice_.dismiss();
         update_tsf_trace(diagnostic_state());
     }
     void end_composition(TfEditCookie cookie, TsfReason reason) noexcept override {
@@ -1222,6 +1278,7 @@ private:
     ModeNotice mode_notice_;
     bool key_foreground_ = true;
     CandidateVisibility candidate_visibility_;
+    bool candidate_restriction_reported_ = false;
     ComPtr<InputMode> input_mode_;
     bool startup_mode_pending_ = true, connecting_mode_ = false;
     std::shared_ptr<ModeActions> mode_actions_;

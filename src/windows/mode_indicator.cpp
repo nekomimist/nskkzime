@@ -20,8 +20,8 @@ constexpr DWORD window_style = WS_POPUP;
 constexpr DWORD window_ex_style = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED;
 }
 
-ModeIndicator::ModeIndicator(Mode mode, const UiSettings& settings)
-    : mode_(mode), font_face_(settings.font), duration_ms_(settings.input_mode_duration_ms) { ++module_objects; }
+ModeIndicator::ModeIndicator(Mode mode, const UiSettings& settings, std::wstring_view message)
+    : mode_(mode), message_(message), font_face_(settings.font), duration_ms_(settings.input_mode_duration_ms) { ++module_objects; }
 ModeIndicator::~ModeIndicator() { close(); --module_objects; }
 HRESULT ModeIndicator::QueryInterface(REFIID iid, void** out) {
     if (!out) return E_POINTER;
@@ -38,14 +38,15 @@ HRESULT ModeIndicator::GetDescription(BSTR* out) {
     if (!out) return E_POINTER;
     *out = nullptr;
     try {
-        const auto description = std::wstring(L"nskkzime 入力モード: ") + mode_name(mode_) + L" [" + mode_label(mode_) + L"]";
+        const auto description = restriction() ? message_ :
+            std::wstring(L"nskkzime 入力モード: ") + mode_name(mode_) + L" [" + mode_label(mode_) + L"]";
         *out = SysAllocString(description.c_str());
     } catch (...) { return E_OUTOFMEMORY; }
     return *out ? S_OK : E_OUTOFMEMORY;
 }
 HRESULT ModeIndicator::GetGUID(GUID* out) {
     if (!out) return E_POINTER;
-    *out = mode_indicator_ui_guid; return S_OK;
+    *out = restriction() ? notice_ui_guid : mode_indicator_ui_guid; return S_OK;
 }
 HRESULT ModeIndicator::Show(BOOL show) {
     const ComPtr<ModeIndicator> self(this);
@@ -84,7 +85,7 @@ void ModeIndicator::update_fade() noexcept {
     SetLayeredWindowAttributes(window_, 0, alpha, LWA_ALPHA);
 }
 
-void ModeIndicator::start(ITfThreadMgr* thread, ITfContext* context, TfClientId client, ITfContext* origin) noexcept {
+void ModeIndicator::start(ITfThreadMgr* thread, ITfContext* context, TfClientId client, ITfContext* origin, bool observe_layout) noexcept {
     const ComPtr<ModeIndicator> self(this);
     if (started_ || closed_) return;
     started_ = true;
@@ -112,7 +113,7 @@ void ModeIndicator::start(ITfThreadMgr* thread, ITfContext* context, TfClientId 
         cls.style = CS_IME; cls.lpfnWndProc = window_proc; cls.hInstance = module_instance;
         cls.lpszClassName = class_name_.c_str();
         if (!RegisterClassW(&cls)) { class_name_.clear(); close(); return; }
-        const auto window = CreateWindowExW(window_ex_style, class_name_.c_str(), L"nskkzime 入力モード", window_style,
+        const auto window = CreateWindowExW(window_ex_style, class_name_.c_str(), restriction() ? L"nskkzime 通知" : L"nskkzime 入力モード", window_style,
             0, 0, 0, 0, owner, nullptr, module_instance, this);
         if (closed_) { if (window) DestroyWindow(window); close(); return; }
         window_ = window;
@@ -125,25 +126,27 @@ void ModeIndicator::start(ITfThreadMgr* thread, ITfContext* context, TfClientId 
             SetTimer(window_, fade_start_timer, duration_ms_ - fade_duration_ms, nullptr);
         }
 
-        ComPtr<ITfSource> source;
-        if (FAILED(context->QueryInterface(IID_PPV_ARGS(&source))) || !source || closed_) { close(); return; }
-        DWORD cookie = TF_INVALID_COOKIE;
-        auto hr = source->AdviseSink(IID_ITfTextLayoutSink, static_cast<ITfTextLayoutSink*>(this), &cookie);
-        if (closed_) { if (SUCCEEDED(hr)) source->UnadviseSink(cookie); return; }
-        if (FAILED(hr)) { close(); return; }
-        layout_cookie_ = cookie;
-        cookie = TF_INVALID_COOKIE;
-        hr = source->AdviseSink(IID_ITfTextEditSink, static_cast<ITfTextEditSink*>(this), &cookie);
-        if (closed_) { if (SUCCEEDED(hr)) source->UnadviseSink(cookie); return; }
-        if (FAILED(hr)) { close(); return; }
-        edit_cookie_ = cookie;
+        if (observe_layout) {
+            ComPtr<ITfSource> source;
+            if (FAILED(context->QueryInterface(IID_PPV_ARGS(&source))) || !source || closed_) { close(); return; }
+            DWORD cookie = TF_INVALID_COOKIE;
+            auto hr = source->AdviseSink(IID_ITfTextLayoutSink, static_cast<ITfTextLayoutSink*>(this), &cookie);
+            if (closed_) { if (SUCCEEDED(hr)) source->UnadviseSink(cookie); return; }
+            if (FAILED(hr)) { close(); return; }
+            layout_cookie_ = cookie;
+            cookie = TF_INVALID_COOKIE;
+            hr = source->AdviseSink(IID_ITfTextEditSink, static_cast<ITfTextEditSink*>(this), &cookie);
+            if (closed_) { if (SUCCEEDED(hr)) source->UnadviseSink(cookie); return; }
+            if (FAILED(hr)) { close(); return; }
+            edit_cookie_ = cookie;
+        }
 
         ComPtr<ITfUIElementMgr> manager;
         if (FAILED(thread->QueryInterface(IID_PPV_ARGS(&manager))) || !manager || !current()) { close(); return; }
         manager_ = manager;
         BOOL show = TRUE;
         DWORD id = 0;
-        hr = manager->BeginUIElement(static_cast<ITfUIElement*>(this), &show, &id);
+        const auto hr = manager->BeginUIElement(static_cast<ITfUIElement*>(this), &show, &id);
         if (closed_) { if (SUCCEEDED(hr)) manager->EndUIElement(id); return; }
         if (FAILED(hr)) { close(); return; }
         ui_id_ = id; begun_ = true; requested_visible_ = show != FALSE;
@@ -269,6 +272,16 @@ void ModeIndicator::render() noexcept {
         }
         const auto side = MulDiv(30, dpi_, 96);
         RECT outer{0, 0, side, side};
+        if (restriction()) {
+            const auto dc = GetDC(window_);
+            if (!dc) { close(); return; }
+            const auto previous = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
+            SIZE size{};
+            const auto measured = GetTextExtentPoint32W(dc, message_.data(), static_cast<int>(message_.size()), &size);
+            SelectObject(dc, previous); ReleaseDC(window_, dc);
+            if (!measured) { close(); return; }
+            outer.right = size.cx + MulDiv(16, dpi_, 96);
+        }
         if (!AdjustWindowRectExForDpi(&outer, window_style, FALSE, window_ex_style, dpi_)) { close(); return; }
         MONITORINFO monitor{sizeof(MONITORINFO)};
         if (!GetMonitorInfoW(MonitorFromRect(&anchor_, MONITOR_DEFAULTTONEAREST), &monitor)) { close(); return; }
@@ -277,7 +290,8 @@ void ModeIndicator::render() noexcept {
         const auto gap = MulDiv(4, dpi_, 96);
         const auto x = std::clamp(anchor_.left, monitor.rcWork.left, monitor.rcWork.right - width);
         auto y = anchor_.bottom + gap;
-        if (y + height > monitor.rcWork.bottom) y = anchor_.top - height - gap;
+        if (y + height > monitor.rcWork.bottom || (restriction() && anchor_.top - height - gap >= monitor.rcWork.top))
+            y = anchor_.top - height - gap;
         y = std::clamp(y, monitor.rcWork.top, monitor.rcWork.bottom - height);
         if (!SetWindowPos(window_, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW)) { close(); return; }
         if (!closed_ && window_) InvalidateRect(window_, nullptr, FALSE);
@@ -308,7 +322,8 @@ void ModeIndicator::paint(HDC target_dc) const noexcept {
     const auto previous = SelectObject(dc, font_ ? font_ : GetStockObject(DEFAULT_GUI_FONT));
     SetTextColor(dc, palette.text);
     SetBkMode(dc, TRANSPARENT);
-    DrawTextW(dc, mode_label(mode_), -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(dc, restriction() ? message_.c_str() : mode_label(mode_), -1, &rect,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(dc, previous);
     if (canvas.valid()) canvas.present();
 }

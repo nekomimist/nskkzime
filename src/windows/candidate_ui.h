@@ -47,7 +47,6 @@ std::optional<std::size_t> candidate_row_at_top(POINT, SIZE client, int top, int
 std::optional<std::size_t> candidate_row_at(POINT, SIZE client, int padding, int line_height,
     bool registration, std::size_t first, std::size_t end) noexcept;
 inline constexpr GUID registration_ui_guid = {0x5422d011, 0x5654, 0x440d, {0x97, 0xdd, 0x64, 0xa2, 0xfa, 0xef, 0x4a, 0x2a}};
-inline constexpr GUID notice_ui_guid = {0x136083bb, 0x0951, 0x45e4, {0x97, 0x1d, 0xc0, 0x59, 0x97, 0xfb, 0xd0, 0x4d}};
 enum class PopupKind { Candidates, Editor, Notice };
 // Count accepted user conversion steps, independently of candidate reordering
 // and async generation. A failed host edit must not advance this state.

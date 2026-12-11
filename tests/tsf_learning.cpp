@@ -12,6 +12,16 @@ using Microsoft::WRL::ComPtr;
 using namespace nskkzime::windows;
 namespace {
 void check(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+void check_notice(ITfUIElement* ui, std::wstring_view expected) {
+    GUID id{};
+    ComPtr<ITfCandidateListUIElement> candidates;
+    check(ui && ui->GetGUID(&id) == S_OK && id == notice_ui_guid &&
+          ui->QueryInterface(IID_PPV_ARGS(&candidates)) == E_NOINTERFACE, "restriction published candidate UI");
+    BSTR reason = nullptr;
+    check(ui->GetDescription(&reason) == S_OK, "restriction reason missing");
+    const bool exact = std::wstring_view(reason, SysStringLen(reason)) == expected;
+    SysFreeString(reason); check(exact, "restriction notice did not contain just the reason and action");
+}
 bool key(ITfKeyEventSink* sink, ITfContext* context, WPARAM code, bool shift = false) {
     BYTE state[256]{}; if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80; SetKeyboardState(state);
     const auto parameter = static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(code), MAPVK_VK_TO_VSC)) << 16;
@@ -172,9 +182,24 @@ int wmain(int argc, wchar_t** argv) {
             check(context->doc->text == L"secretかな", "private field lost normal input");
         }
         // A scope can change while the editor is open; recheck before saving.
-        context.Attach(new test_host::Context); type(keys.Get(), context.Get(), "/changed"); key(keys.Get(), context.Get(), VK_SPACE);
+        context.Attach(new test_host::Context);
+        context->active_view.Attach(new test_host::ContextView);
+        host->focused_document = context->document_manager;
+        type(keys.Get(), context.Get(), "/changed"); key(keys.Get(), context.Get(), VK_SPACE);
         type(keys.Get(), context.Get(), "kana"); context->input_scope = IS_PRIVATE; key(keys.Get(), context.Get(), VK_RETURN);
         check(context->doc->text == L"かな", "scope change lost confirmed text");
+        check_notice(host->ui.Get(), L"保護された入力欄のため、単語登録を中止しました");
+        context->pump(); host->focused_document.Reset();
+        // The host can also apply a protected scope while we open the editor.
+        context.Attach(new test_host::Context);
+        ComPtr<test_host::ContextView> changing_view; changing_view.Attach(new test_host::ContextView);
+        context->active_view = changing_view;
+        host->focused_document = context->document_manager;
+        type(keys.Get(), context.Get(), "/changed-on-open");
+        changing_view->text_query = [&](ITfRange*) { context->input_scope = IS_PRIVATE; return S_OK; };
+        key(keys.Get(), context.Get(), VK_SPACE); changing_view->text_query = {};
+        check_notice(host->ui.Get(), L"保護された入力欄のため、単語登録を中止しました");
+        key(keys.Get(), context.Get(), VK_ESCAPE); context->pump(); host->focused_document.Reset();
         Sleep(1200);
         check(read_user_dictionary(file).revision() == 3, "canceled/private registration persisted");
         context.Attach(new test_host::Context); host->reject_ui = true;
@@ -255,7 +280,20 @@ int wmain(int argc, wchar_t** argv) {
         check(read_user_dictionary(file).lookup({U"かんじ"}).empty(), "unknown-scope deletion not saved");
         for (const auto status : {E_FAIL, S_FALSE}) {
             context.Attach(new test_host::Context); context->scope_value_status = status;
-            type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE); key(keys.Get(), context.Get(), VK_RETURN);
+            context->active_view.Attach(new test_host::ContextView);
+            host->focused_document = context->document_manager;
+            type(keys.Get(), context.Get(), "Kanji");
+            check(!host->ui, "ordinary typing triggered a restriction notice");
+            key(keys.Get(), context.Get(), VK_SPACE); context->pump();
+            check_notice(host->ui.Get(), L"入力属性を確認できないため、候補一覧を非表示にしました");
+            key(keys.Get(), context.Get(), VK_SPACE);
+            check(!host->ui, "cycling candidates repeated the same notice");
+            key(keys.Get(), context.Get(), VK_RETURN);
+            check_notice(host->ui.Get(), L"入力属性を確認できないため、学習を省略しました");
+            type(keys.Get(), context.Get(), "/unavailable"); key(keys.Get(), context.Get(), VK_SPACE);
+            check_notice(host->ui.Get(), L"入力属性を確認できないため、単語登録を中止しました");
+            key(keys.Get(), context.Get(), VK_ESCAPE);
+            context->pump(); host->focused_document.Reset();
         }
         {
             context.Attach(new test_host::Context); context->unknown_scope = true;
@@ -325,19 +363,18 @@ int wmain(int argc, wchar_t** argv) {
         for (const auto scope : {IS_PASSWORD, IS_PRIVATE, IS_NUMERIC_PASSWORD, IS_NUMERIC_PIN, IS_ALPHANUMERIC_PIN, IS_ALPHANUMERIC_PIN_SET}) {
             context.Attach(new test_host::Context); context->input_scope = scope;
             ComPtr<test_host::ContextView> view; view.Attach(new test_host::ContextView); context->active_view = view.Get();
+            host->focused_document = context->document_manager;
             type(keys.Get(), context.Get(), "/protected"); key(keys.Get(), context.Get(), VK_SPACE);
-            BOOL shown = FALSE; GUID guid{};
+            context->pump();
+            BOOL shown = FALSE;
             check(host->ui && SUCCEEDED(host->ui->IsShown(&shown)) && shown, "protected field notice not visible");
-            host->ui->GetGUID(&guid); check(guid == notice_ui_guid, "protected field opened an editor instead of a notice");
-            BSTR notice = nullptr; host->ui->GetDescription(&notice);
-            const bool safe = notice && std::wstring_view(notice).find(L"保護された入力欄") != std::wstring_view::npos &&
-                std::wstring_view(notice).find(L"protected") == std::wstring_view::npos;
-            SysFreeString(notice); check(safe, "suppression notice omitted its reason or included input text");
+            check_notice(host->ui.Get(), L"保護された入力欄のため、単語登録を中止しました");
             BOOL probe = FALSE; keys->OnTestKeyDown(context.Get(), 'A', 0, &probe);
             check(probe && host->ui, "key preflight dismissed the notice");
             type(keys.Get(), context.Get(), "a");
             check(!host->ui && context->doc->text == L"protecteda", "notice consumed input or left a hidden editor");
             key(keys.Get(), context.Get(), VK_ESCAPE); key(keys.Get(), context.Get(), VK_ESCAPE);
+            host->focused_document.Reset();
         }
         context.Attach(new test_host::Context); context->input_scope = IS_PRIVATE;
         ComPtr<test_host::ContextView> notice_view; notice_view.Attach(new test_host::ContextView); context->active_view = notice_view.Get();

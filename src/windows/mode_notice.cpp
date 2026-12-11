@@ -54,27 +54,31 @@ void ModeNotice::show_focus(const ModeNoticeOwner& owner) noexcept {
         show(owner, context.Get());
     } catch (...) { /* A focus notification must never fail input. */ }
 }
-void ModeNotice::show(const ModeNoticeOwner& owner, ITfContext* target) noexcept {
+void ModeNotice::restriction_layout(ITfContext* context, TfLayoutCode code, ITfContextView* view) noexcept {
+    const auto indicator = indicator_;
+    if (indicator && indicator->restriction()) indicator->OnLayoutChange(context, code, view);
+}
+bool ModeNotice::show(const ModeNoticeOwner& owner, ITfContext* target, std::wstring_view message, bool observe_layout) noexcept {
     const auto initial = owner.mode_notice_state();
-    if (!initial.settings.show_input_mode || !initial.thread || !initial.foreground || !initial.idle) return;
+    if (!initial.thread || !initial.foreground || (message.empty() && (!initial.settings.show_input_mode || !initial.idle))) return false;
+    const auto request = request_ + 1;
     dismiss();
-    const auto request = request_;
-    // dismiss() may reenter. Match the same capture point as the caller's edit.
-    const auto before = owner.mode_notice_state();
     try {
-        if (!before.thread) return;
+        if (request != request_) return false;
         ComPtr<ITfDocumentMgr> document;
         ComPtr<ITfContext> origin;
-        if (FAILED(before.thread->GetFocus(&document)) || !document || FAILED(document->GetTop(&origin))) return;
+        if (FAILED(initial.thread->GetFocus(&document)) || !document || FAILED(document->GetTop(&origin))) return false;
         const auto context = editing_context(origin.Get());
-        if (target && context.Get() != target) return;
-        if (!context || !editable(context.Get())) return;
+        if (target && context.Get() != target) return false;
+        if (!context || !editable(context.Get())) return false;
         const auto current = owner.mode_notice_state();
-        if (request != request_ || !current.thread || before.revision != current.revision) return;
+        if (request != request_ || !current.foreground || initial.thread != current.thread || initial.revision != current.revision) return false;
         ComPtr<ModeIndicator> indicator;
-        indicator.Attach(new ModeIndicator(current.mode, current.settings));
+        indicator.Attach(new ModeIndicator(current.mode, current.settings, message));
         indicator_ = indicator;
-        indicator->start(current.thread.Get(), context.Get(), current.client, origin.Get());
+        indicator->start(current.thread.Get(), context.Get(), current.client, origin.Get(), observe_layout);
+        return indicator->active();
     } catch (...) { if (request == request_) dismiss(); }
+    return false;
 }
 } // namespace nskkzime::windows

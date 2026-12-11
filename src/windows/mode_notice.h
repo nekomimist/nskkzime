@@ -24,12 +24,16 @@ class ModeNotice {
 public:
     std::uint64_t request() const noexcept { return request_; }
     void dismiss() noexcept;
+    bool has_restriction() const noexcept { return indicator_ && indicator_->restriction() && indicator_->active(); }
     void clear_focus() noexcept;
     void remove_document(ITfDocumentMgr*) noexcept;
     void observe_focus(ITfDocumentMgr*, ITfContext* origin, ITfContext* resolved) noexcept;
     void publish(InputMode*, Mode, ITfContext* target) noexcept;
     void show_focus(const ModeNoticeOwner&) noexcept;
-    void show(const ModeNoticeOwner&, ITfContext* target = nullptr) noexcept;
+    bool show(const ModeNoticeOwner&, ITfContext* target = nullptr, std::wstring_view message = {},
+              bool observe_layout = true) noexcept;
+    // During composition the service already owns the context's layout subscription.
+    void restriction_layout(ITfContext*, TfLayoutCode, ITfContextView*) noexcept;
 private:
     Microsoft::WRL::ComPtr<ModeIndicator> indicator_;
     Microsoft::WRL::ComPtr<ITfContext> publishing_context_, focus_context_;

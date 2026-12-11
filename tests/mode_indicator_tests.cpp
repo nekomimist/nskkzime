@@ -33,10 +33,10 @@ struct Fixture {
         host->focused_document = context->document_manager;
     }
     ~Fixture() { if (indicator) indicator->close(); context->pump(); drain_events(); }
-    void start(unsigned duration = 3000, Mode mode = Mode::Hiragana) {
+    void start(unsigned duration = 3000, Mode mode = Mode::Hiragana, std::wstring_view message = {}) {
         UiSettings settings; settings.show_input_mode = true; settings.font = L"Meiryo";
         settings.input_mode_duration_ms = duration;
-        indicator.Attach(new ModeIndicator(mode, settings));
+        indicator.Attach(new ModeIndicator(mode, settings, message));
         indicator->start(host.Get(), context.Get(), 1);
     }
     HWND window() const {
@@ -174,6 +174,16 @@ void bounded_retries() {
     }
 }
 void cancellation_and_expiry() {
+    {
+        Fixture f; f.host->show_ui = TRUE;
+        f.start(300, Mode::Hiragana, L"保護された入力欄のため、学習を省略しました");
+        f.context->pump();
+        RECT area{};
+        check(shown(f.indicator.Get()) && GetWindowRect(f.window(), &area) &&
+              area.right - area.left > area.bottom - area.top && area.bottom <= f.view->rect.top,
+              "restriction notice did not fit above the caret");
+        Sleep(320); drain_events(); f.closed();
+    }
     {
         Fixture f; f.host->show_ui = TRUE; f.start();
         check(!f.context->queued.empty(), "position read was not deferred");

@@ -113,7 +113,22 @@ int wmain(int argc,wchar_t** argv) {
             check(s.context->doc->text==(long_reading ? L"前元一後" : L"前回答後"),"late result replaced dictionary fallback");delay=180;
         }
         empty=true;{Session s;s.start("Arigatougozaimasu");s.complete();check(s.context->doc->text==L"前元一後","empty long result lost dictionary");}empty=false;
-        {Session s;const auto before=count.load();s.context->input_scope=IS_PRIVATE;s.start();s.wait();check(count==before&&s.context->doc->text==L"前回答後","private field scored");}
+        {
+            Session s; const auto before = count.load();
+            s.context->active_view.Attach(new test_host::ContextView);
+            s.host->focused_document = s.context->document_manager;
+            s.context->input_scope = IS_PRIVATE; s.start(); s.wait();
+            check(count == before && s.context->doc->text == L"前回答後", "private field scored");
+            GUID element_type{}; BSTR description = nullptr;
+            check(s.host->ui_elements.size() == 2 && s.host->ui->GetGUID(&element_type) == S_OK && element_type == notice_ui_guid &&
+                  s.host->ui->GetDescription(&description) == S_OK, "missing inference suppression notice beside candidates");
+            const bool safe = std::wstring_view(description, SysStringLen(description)) == L"保護された入力欄のため、推論を省略しました";
+            SysFreeString(description); check(safe, "inference suppression notice exposed input or omitted reason");
+            s.key(VK_SPACE);
+            ComPtr<ITfCandidateListUIElement> list;
+            check(s.host->ui_elements.size() == 1 && SUCCEEDED(s.host->ui.As(&list)) &&
+                  s.context->doc->text == L"前解答後", "notice interfered with private candidate selection");
+        }
         {Session s; const auto before = count.load();
          s.type("Kaitou");
          s.context->doc->after_write = [&] { s.context->input_scope = IS_PASSWORD; };

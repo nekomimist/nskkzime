@@ -5,6 +5,7 @@
 #include "ui_theme.h"
 #include <wrl/client.h>
 #include <string>
+#include <string_view>
 
 namespace nskkzime::windows {
 inline constexpr GUID mode_indicator_ui_guid = {0x7c81cbf2, 0x820d, 0x4d11, {0x8c, 0x36, 0x1b, 0x1e, 0x1a, 0xb8, 0xf1, 0x9c}};
@@ -13,7 +14,7 @@ inline constexpr GUID mode_indicator_ui_guid = {0x7c81cbf2, 0x820d, 0x4d11, {0x8
 // reads; a retained UI element or edit session cannot reopen an old notice.
 class ModeIndicator final : public ITfUIElement, public ITfTextLayoutSink, public ITfTextEditSink {
 public:
-    ModeIndicator(Mode, const UiSettings&);
+    ModeIndicator(Mode, const UiSettings&, std::wstring_view message = {});
     ~ModeIndicator();
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override;
     ULONG STDMETHODCALLTYPE AddRef() override;
@@ -25,8 +26,10 @@ public:
     HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext*, TfLayoutCode, ITfContextView*) override;
     HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext*, TfEditCookie, ITfEditRecord*) override;
 
-    void start(ITfThreadMgr*, ITfContext*, TfClientId, ITfContext* origin = nullptr) noexcept;
+    void start(ITfThreadMgr*, ITfContext*, TfClientId, ITfContext* origin = nullptr, bool observe_layout = true) noexcept;
     void close() noexcept;
+    bool active() const noexcept { return begun_ && !closed_; }
+    bool restriction() const noexcept { return !message_.empty(); }
     bool matches_focus(ITfDocumentMgr* document, ITfContext* context) const noexcept {
         return !closed_ && focus_document_.Get() == document && focus_context_.Get() == context;
     }
@@ -44,6 +47,7 @@ private:
 
     std::atomic<ULONG> refs_{1};
     const Mode mode_;
+    const std::wstring message_;
     const std::wstring font_face_;
     const unsigned int duration_ms_;
     Microsoft::WRL::ComPtr<ITfThreadMgr> thread_;
