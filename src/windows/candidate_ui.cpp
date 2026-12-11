@@ -243,6 +243,7 @@ void CandidateList::ensure_fonts(UINT dpi) noexcept {
 }
 
 void CandidateList::update(const Engine& engine, ITfDocumentMgr* document) {
+    paste_error_ = false;
     const auto old_rows = visible_rows();
     redraw_ |= input_method_ != engine.input_method();
     input_method_ = engine.input_method();
@@ -280,7 +281,7 @@ void CandidateList::update(const Engine& engine, ITfDocumentMgr* document) {
         const bool limit = engine.registration_limit();
         const std::wstring hint = limit ? L"入力上限: 1024文字・再帰8段まで" :
             selecting ? L"クリック/" + std::wstring(candidate_labels(keys_)) + L"/Enter: 欄へ追加  PgDn/PgUp: 7件  Esc: 戻る" :
-            L"語幹を入力  Enter: 登録  C-j: かな  Esc: 取消";
+            L"語幹を入力  Ctrl+V: 貼り付け  Enter: 登録  C-j: かな  Esc: 取消";
         if (forgetting_ || editor_mode_ != engine.mode() || registration_depth_ != depth || registration_reading_ != reading ||
             registration_limit_ != limit || editor_selecting_ != selecting || heading != heading_ || draft != draft_ || hint != hint_)
             updated_ |= all_updates;
@@ -341,6 +342,12 @@ void CandidateList::notice(std::wstring_view reason, ITfDocumentMgr* document) {
     rows_.clear(); pages_.clear(); selection_ = 0;
     document_ = document; updated_ = all_updates;
 }
+void CandidateList::show_paste_error(const wchar_t* reason) {
+    if (closed_ || kind_ != PopupKind::Editor || forgetting_) return;
+    hint_ = reason;
+    paste_error_ = true; redraw_ = true; updated_ |= all_updates;
+    render();
+}
 void CandidateList::locate(HWND owner, const RECT* anchor) noexcept {
     const bool moved = !anchor || !located_ || owner_ != owner || !EqualRect(&anchor_, anchor);
     if (moved) cancel_pointer();
@@ -369,12 +376,12 @@ std::wstring CandidateList::footer_counter() const {
 }
 
 std::wstring CandidateList::compact_footer_hint() const {
-    if (kind_ == PopupKind::Notice) return hint_;
+    if (kind_ == PopupKind::Notice || paste_error_) return hint_;
     if (forgetting_) return has_forget_target_ ? L"yes + Enter 削除   Esc 取消" : L"Enter / Esc 戻る";
     if (kind_ == PopupKind::Editor) {
         if (registration_limit_) return L"入力上限: 1024文字・再帰8段まで";
         if (editor_selecting_) return L"Enter 欄へ追加   PgDn/Up 頁   Esc 戻る";
-        return L"Enter 登録   C-j かな   Esc 取消";
+        return L"Ctrl+V 貼り付け   Enter 登録   C-j かな   Esc 取消";
     }
     return input_method_ == InputMethod::Skk ? L"Space 次   PgDn 頁   X/Del 削除" : L"Space 次   PgDn 頁   Del 削除";
 }
@@ -1115,6 +1122,15 @@ void CandidatePresenter::invalidate_position() noexcept {
 }
 void CandidatePresenter::hide() noexcept { invalidate_position(); if (list_) list_->locate(nullptr, nullptr); }
 void CandidatePresenter::dismiss_notice() noexcept { if (list_ && list_->kind() == PopupKind::Notice) close_ui(); }
+void CandidatePresenter::show_paste_error(const wchar_t* reason) {
+    const auto list = list_;
+    if (!list || list->kind() != PopupKind::Editor) return;
+    list->show_paste_error(reason);
+    if (begun_ && list_ == list) {
+        const auto manager = manager_;
+        manager->UpdateUIElement(id_);
+    }
+}
 Key CandidatePresenter::selection_key(Key key, const Engine& engine) const noexcept {
     if (presentation_available() && list_->kind() != PopupKind::Notice &&
         !engine.forgetting() && engine.input_stage() == Stage::Selecting && key.code == KeyCode::Character) {

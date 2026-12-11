@@ -14,10 +14,17 @@
   target_link_libraries(nskkzime_tsf_support PUBLIC nskkzime_inference nskkzime_ui_theme gdi32 advapi32)
   # The DLL and adapter tests share one compiled implementation.
   add_library(nskkzime_tsf_adapter STATIC src/windows/text_service.cpp src/windows/display_attributes.cpp
-    src/windows/candidate_ui.cpp src/windows/input_mode.cpp src/windows/context_text.cpp src/windows/mode_notice.cpp)
+    src/windows/candidate_ui.cpp src/windows/input_mode.cpp src/windows/context_text.cpp src/windows/mode_notice.cpp
+    src/windows/registration_clipboard.cpp)
   target_link_libraries(nskkzime_tsf_adapter PUBLIC nskkzime_tsf_support ole32 oleaut32 advapi32 uuid user32 gdi32)
   add_library(nskkzime_tsf SHARED src/windows/module.cpp
     src/windows/registration.cpp src/windows/registration_registry.cpp src/windows/nskkzime.def
     src/windows/app_icon.rc)
   target_include_directories(nskkzime_tsf PRIVATE src/windows)
   target_link_libraries(nskkzime_tsf PRIVATE nskkzime_tsf_adapter)
+  if(BUILD_TESTING AND NOT NSKKZIME_TEST_TSF_DLL)
+    add_executable(tsf_registration_paste tests/tsf_registration_paste.cpp)
+    target_link_libraries(tsf_registration_paste PRIVATE nskkzime_tsf_adapter)
+    add_test(NAME tsf_registration_paste COMMAND tsf_registration_paste ${PROJECT_SOURCE_DIR}/tests/fixtures/basic.utf8.skk)
+    set_tests_properties(tsf_registration_paste PROPERTIES TIMEOUT 30)
+  endif()

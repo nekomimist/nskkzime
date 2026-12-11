@@ -210,6 +210,25 @@ std::u32string Engine::registration_reading() const {
 std::u32string Engine::registration_text() const {
     return registering() ? registrations_.back().draft + input_preedit() : std::u32string{};
 }
+RegistrationPaste Engine::paste_registration(std::u32string_view text) {
+    if (!registering() || forgetting()) return RegistrationPaste::Inactive;
+    if (text.ends_with(U"\r\n")) text.remove_suffix(2);
+    else if (text.ends_with(U'\r') || text.ends_with(U'\n')) text.remove_suffix(1);
+    if (text.empty()) return RegistrationPaste::Empty;
+    if (text.size() > max_composition_chars) return RegistrationPaste::TooLong;
+    for (const auto ch : text) {
+        if (ch < 0x20 || (ch >= 0x7f && ch <= 0x9f) || ch == 0x2028 || ch == 0x2029 ||
+            (ch >= 0xd800 && ch <= 0xdfff) || ch > 0x10ffff) return RegistrationPaste::InvalidText;
+    }
+    auto draft = registrations_.back().draft + input_literal();
+    if (draft.size() + text.size() > max_composition_chars) return RegistrationPaste::TooLong;
+    draft.append(text);
+    registrations_.back().draft = std::move(draft);
+    clear_composition();
+    registration_limit_ = false;
+    ++revision_;
+    return RegistrationPaste::Appended;
+}
 std::u32string Engine::preedit() const {
     if (forgetting()) return U"[削除確認: " + forget_answer() + U"]";
     return registering() ? U"[登録 " + registration_reading() + U": " + registration_text() + U"]" : input_preedit();
@@ -375,7 +394,7 @@ Result Engine::handle(Key key) {
     const auto old_input = input_;
     const auto old_registrations = registrations_;
     result = handle_registration(key);
-    if (registering() && registrations_.back().draft.size() + input_literal().size() > 1024) {
+    if (registering() && registrations_.back().draft.size() + input_literal().size() > max_composition_chars) {
         input_ = old_input; registrations_ = old_registrations;
         result = {}; result.consumed = true; result.registration_limit = true;
     }
@@ -450,7 +469,7 @@ Result Engine::handle_registration(Key key) {
     if (key.code == KeyCode::Enter && input_.stage != Stage::Selecting) {
         const auto word = registrations_.back().draft + input_literal();
         if (word.empty()) { cancel_registration(); return result; }
-        if (word.size() > 1024) { result.registration_limit = true; return result; }
+        if (word.size() > max_composition_chars) { result.registration_limit = true; return result; }
         const auto original = registrations_.back().original;
         result.learning = LearningEvent{{original.reading, original.okuri_letter}, original.okuri,
             {"registered:" + utf8(original.reading), word, {}}};

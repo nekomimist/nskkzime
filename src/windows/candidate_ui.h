@@ -102,6 +102,7 @@ public:
     std::wstring_view font_face() const { return font_face_; }
     bool shows_input_mode() const { return show_input_mode_; }
     bool presentation_available() const { return !closed_ && (!requested_visible_ || (window_ && IsWindowVisible(window_))); }
+    void show_paste_error(const wchar_t* reason);
 private:
     struct Row {
         std::wstring text, annotation;
@@ -157,6 +158,7 @@ private:
     std::size_t registration_depth_ = 0;
     std::wstring registration_reading_;
     bool registration_limit_ = false;
+    bool paste_error_ = false;
     bool editor_selecting_ = false;
     bool forgetting_ = false;
     bool has_forget_target_ = false;
@@ -192,6 +194,7 @@ public:
     // Also captures a position before a text mutation, even without a popup.
     void locate(ITfContext*, ITfComposition*, TfEditCookie, std::uint64_t session = 0, bool capture_position = false) noexcept;
     void dismiss_notice() noexcept;
+    void show_paste_error(const wchar_t* reason);
     void invalidate_position() noexcept;
     void hide() noexcept;
     void close() noexcept;

@@ -1,6 +1,8 @@
 #include "module.h"
 #include "tsf_edit.h"
 #include "composition_session.h"
+#include "registration_clipboard.h"
+#include "windows_text.h"
 #include "inference_session.h"
 #include "nskkzime/engine.h"
 #include "runtime_dictionary.h"
@@ -240,6 +242,7 @@ public:
         sink_cookie_ = TF_INVALID_COOKIE;
         keys_.Reset(); manager_.Reset(); client_ = TF_CLIENTID_NULL;
         eaten_keys_.reset(); reset_engine(TsfReason::Deactivated);
+        paste_probe_.reset(); paste_down_ = false;
         cancel_quote(); quoted_keys_.reset(); quote_prefix_down_ = false;
         diagnostics_.reset();
         try { if (configuration_.broker) {
@@ -263,6 +266,12 @@ public:
         TsfDiagnosticScope diagnostic(diagnostics_, TsfEvent::TestKeyDown, diagnostic_state(context));
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
+        paste_probe_.reset();
+        if (plain_control_key(code, 'V') && (registration_paste_target(context) || repeating_paste(parameter))) {
+            paste_probe_ = input_checkpoint();
+            *eaten = TRUE;
+            return S_OK;
+        }
         // Visual cleanup also covers keys we pass through (notably IME-off
         // typing). It never consumes the key or advances the input engine.
         if (!mode_notice_.has_restriction()) dismiss_mode_indicator();
@@ -299,6 +308,14 @@ public:
         InputPhaseTiming setup(InputTimingPhase::KeySetup);
         if (!eaten) return E_POINTER;
         *eaten = FALSE;
+        const auto paste_probe = std::exchange(paste_probe_, std::nullopt);
+        if (plain_control_key(code, 'V') && (paste_probe || registration_paste_target(context) || repeating_paste(parameter))) {
+            const bool repeat = repeating_paste(parameter);
+            *eaten = TRUE; eaten_keys_.set('V'); paste_down_ = true;
+            if (!repeat && registration_paste_target(context) && (!paste_probe || input_unchanged(*paste_probe)))
+                paste_registration(context);
+            return S_OK;
+        }
         dismiss_mode_indicator();
         if (!manager_ || !editable(context)) return S_OK;
         configure_container();
@@ -380,6 +397,7 @@ public:
         *eaten = code < eaten_keys_.size() && eaten_keys_.test(code);
         if (code < eaten_keys_.size()) { eaten_keys_.reset(code); quoted_keys_.reset(code); }
         if (code == 'Q') quote_prefix_down_ = false;
+        if (code == 'V') { paste_down_ = false; paste_probe_.reset(); }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnPreservedKey(ITfContext* context, REFGUID guid, BOOL* eaten) override {
@@ -577,6 +595,69 @@ public:
         return S_OK;
     }
 private:
+    bool registration_paste_target(ITfContext* origin) const noexcept {
+        return origin && key_foreground_ && engine_.registering() && !engine_.forgetting() &&
+            (origin == composition_state_.context.Get() || origin == composition_state_.origin.Get()) &&
+            candidates_.presentation_available();
+    }
+    bool repeating_paste(LPARAM parameter) const noexcept {
+        return paste_down_ && (parameter & (static_cast<LPARAM>(1) << 30));
+    }
+    void paste_registration(ITfContext* origin) noexcept {
+        const ComPtr<TextService> self(this);
+        const ComPtr<ITfContext> source(origin);
+        const auto checkpoint = input_checkpoint();
+        const auto focus = focus_generation_;
+        const auto current = [&] {
+            return focus == focus_generation_ && input_unchanged(checkpoint) && registration_paste_target(source.Get());
+        };
+        try {
+            dismiss_mode_indicator();
+            const auto validate = [&](TfEditCookie cookie) -> HRESULT {
+                if (!current() || !editable(source.Get()) || editing_context(source.Get()) != checkpoint.context ||
+                    (source != checkpoint.context && !editable(checkpoint.context.Get())) || !current()) return S_FALSE;
+                const bool valid = composition_state_.valid(cookie, checkpoint);
+                if (!current()) return S_FALSE;
+                if (!valid) { finish_composition(TsfReason::InvalidBeforeKey); return S_FALSE; }
+                Restriction restriction;
+                if (suppress_candidate_text(cookie, checkpoint, &restriction) || !current()) return S_FALSE;
+                return S_OK;
+            };
+            // Delayed clipboard rendering can call the host. Release the TSF lock
+            // for that call, then validate the same draft and input scope again.
+            const auto target = checkpoint.context.Get();
+            const auto first = request_edit(target, client_, TF_ES_SYNC | TF_ES_READ, validate);
+            if (first != S_OK || !current()) {
+                if (FAILED(first) && current()) candidates_.show_paste_error(L"登録欄に貼り付けできません");
+                return;
+            }
+            std::wstring clipboard;
+            auto error = read_registration_clipboard(clipboard);
+            std::u32string text;
+            if (!error) {
+                try { text = from_utf8(utf8_message(clipboard)); }
+                catch (const std::invalid_argument&) { error = L"テキストの形式を読み取れません"; }
+            }
+            if (!current()) return;
+            const auto applied = request_edit(target, client_, TF_ES_SYNC | TF_ES_READ, [&](TfEditCookie cookie) -> HRESULT {
+                if (validate(cookie) != S_OK) return S_FALSE;
+                if (error) { candidates_.show_paste_error(error); return S_OK; }
+                switch (engine_.paste_registration(text)) {
+                case RegistrationPaste::Appended:
+                    cancel_focus_finish(TsfReason::FocusValidated);
+                    cancel_inference(); clear_pending_pointer();
+                    refresh_candidates(cookie);
+                    break;
+                case RegistrationPaste::Empty: candidates_.show_paste_error(L"貼り付けるテキストがありません"); break;
+                case RegistrationPaste::InvalidText: candidates_.show_paste_error(L"改行や制御文字を含むテキストは登録できません"); break;
+                case RegistrationPaste::TooLong: candidates_.show_paste_error(L"登録できるのは1024文字までです"); break;
+                case RegistrationPaste::Inactive: break;
+                }
+                return S_OK;
+            });
+            if (FAILED(applied) && current()) candidates_.show_paste_error(L"登録欄に貼り付けできません");
+        } catch (...) { /* A failed paste must never forward Ctrl+V to the application. */ }
+    }
     bool off_mode() const noexcept { return !engine_.registering() && engine_.outer_mode() == Mode::Latin; }
     void cancel_quote() noexcept { ++quote_generation_; quote_context_.Reset(); }
     std::optional<Key> service_key(WPARAM code, LPARAM parameter) const {
@@ -1298,6 +1379,8 @@ private:
     TfGuidAtom input_atom_ = TF_INVALID_GUIDATOM;
     TfGuidAtom converted_atom_ = TF_INVALID_GUIDATOM;
     std::bitset<256> eaten_keys_;
+    std::optional<InputCheckpoint> paste_probe_;
+    bool paste_down_ = false;
     std::bitset<256> quoted_keys_;
     ComPtr<ITfContext> quote_context_;
     std::uint64_t quote_generation_ = 0;

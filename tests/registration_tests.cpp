@@ -29,6 +29,32 @@ struct Session {
 }
 int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests{
+        {"paste-settles-only-the-current-draft", [] {
+            Session s;
+            check(s.engine.paste_registration(U"x") == RegistrationPaste::Inactive, "paste outside registration");
+            s.start("/outer"); s.type("n");
+            check(s.engine.paste_registration(U"OpenAI😀\r\n") == RegistrationPaste::Appended, "literal paste failed");
+            equal(s.engine.registration_text(), U"んOpenAI😀");
+            s.start("/inner"); s.type("Kanji"); s.space();
+            check(s.engine.paste_registration(U"X/1\n") == RegistrationPaste::Appended, "candidate paste failed");
+            equal(s.engine.registration_text(), U"漢字X/1"); equal(s.engine.composition_text(), U"outer");
+            check(s.saved.empty(), "paste registered a word");
+            s.cancel(); s.cancel(); equal(s.engine.registration_text(), U"んOpenAI😀");
+            s.key({KeyCode::Backspace}); s.enter();
+            equal(s.document, U"んOpenAI"); check(s.saved.size() == 1, "explicit registration did not save exactly once");
+        }},
+        {"invalid-paste-preserves-selection-and-draft", [] {
+            Session s; s.start(); s.type("Kanji"); s.space();
+            const auto revision = s.engine.revision();
+            for (const auto value : {U"a\nb", U"a\tb", U"a\r\n\r\n", U"a\u2028b"})
+                check(s.engine.paste_registration(value) == RegistrationPaste::InvalidText, "invalid paste accepted");
+            check(s.engine.paste_registration(U"\r\n") == RegistrationPaste::Empty, "empty paste accepted");
+            check(s.engine.paste_registration(std::u32string(1023, U'😀')) == RegistrationPaste::TooLong, "oversize paste truncated");
+            check(s.engine.revision() == revision && s.engine.input_stage() == Stage::Selecting, "failed paste settled selection");
+            equal(s.engine.registration_text(), U"▼漢字");
+            check(s.engine.paste_registration(std::u32string(1022, U'😀')) == RegistrationPaste::Appended, "exact scalar limit rejected");
+            s.cancel(); check(s.saved.empty() && s.document.empty(), "cancel after paste saved text");
+        }},
         {"miss-draft-conversion-and-separate-registration-enter", [] {
             Session s; s.start(); equal(s.engine.composition_text(), U"みち");
             s.type("Nihon"); s.space(); s.type("Kanji"); s.space();

@@ -11,6 +11,7 @@
 namespace nskkzime {
 enum class Mode { Hiragana, Katakana, Latin, FullWidthLatin };
 enum class Stage { Direct, Reading, Okuri, Selecting, Registering };
+enum class RegistrationPaste { Appended, Inactive, Empty, InvalidText, TooLong };
 enum class KeyCode { Character, Space, Enter, Backspace, Cancel, Hiragana, PageDown, PageUp, SelectCandidate, ForgetCandidate };
 inline constexpr std::size_t candidate_page_size = 7;
 inline constexpr std::size_t max_composition_chars = 1024;
@@ -132,6 +133,7 @@ public:
     std::size_t registration_depth() const { return registrations_.size(); }
     std::u32string registration_reading() const;
     std::u32string registration_text() const;
+    RegistrationPaste paste_registration(std::u32string_view text);
     bool registration_limit() const { return registration_limit_; }
     // Host calls this only after the edit succeeds and permits learning. This
     // bounded, private cache makes a new word usable before asynchronous saving.
