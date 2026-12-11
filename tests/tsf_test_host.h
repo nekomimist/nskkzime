@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -301,7 +302,7 @@ public:
 };
 class ScopeProperty final : public ITfReadOnlyProperty {
 public:
-    InputScope scope = IS_DEFAULT;
+    std::optional<InputScope> scope = IS_DEFAULT;
     HRESULT value_status = S_OK;
     bool require_text_range = false;
     std::function<HRESULT(ITfRange*, InputScope&)> query;
@@ -316,7 +317,8 @@ public:
         if (value_status != S_OK) return value_status;
         BOOL empty = TRUE;
         if (require_text_range && (FAILED(range->IsEmpty(cookie, &empty)) || empty)) return E_FAIL;
-        auto selected_scope = scope;
+        if (!scope) return S_OK; // Context owner returned VT_EMPTY for an unsupported attribute.
+        auto selected_scope = *scope;
         if (query) { const auto hr = query(range, selected_scope); if (hr != S_OK) return hr; }
         auto* value = new InputScopeValue; value->value = selected_scope;
         VariantInit(out); out->vt = VT_UNKNOWN; out->punkVal = value; return S_OK;
@@ -370,7 +372,7 @@ public:
     HRESULT scope_value_status = S_OK;
     HRESULT app_property_status = S_OK;
     bool scope_requires_text_range = false;
-    InputScope input_scope = IS_DEFAULT;
+    std::optional<InputScope> input_scope = IS_DEFAULT;
     std::function<HRESULT(ITfRange*, InputScope&)> scope_query;
     bool reject_edit_sink = false, reject_layout_sink = false;
     unsigned unadvises = 0;

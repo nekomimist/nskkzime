@@ -17,9 +17,12 @@ InputPermission input_permission(ITfContext* context, ITfRange* range, TfEditCoo
     if (property_status != S_OK || !property) return InputPermission::Unavailable;
     VARIANT value; VariantInit(&value);
     const auto hr = property->GetValue(cookie, range, &value);
+    // A context owner can successfully return VT_EMPTY for an unsupported attribute.
     // GetValue(S_FALSE) also covers partial/mixed ranges, possibly including a password.
     auto result = InputPermission::Unavailable;
-    if (hr == S_OK && value.vt == VT_UNKNOWN && value.punkVal) {
+    if (hr == S_OK && value.vt == VT_EMPTY) {
+        result = InputPermission::Unsupported;
+    } else if (hr == S_OK && value.vt == VT_UNKNOWN && value.punkVal) {
         ComPtr<ITfInputScope> scope;
         if (SUCCEEDED(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope))) && scope) {
             InputScope* values = nullptr; UINT count = 0;

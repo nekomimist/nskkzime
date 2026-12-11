@@ -60,6 +60,15 @@ void capture_tests() {
         check(!f.capture().available && !f.context->doc->reads, "missing scope read text");
     }
     {
+        Field f(L"前語後", 1, 2); f.context->input_scope.reset();
+        const auto value = f.capture();
+        check(value.permission == InputPermission::Unsupported && !value.available && !f.context->doc->reads,
+              "empty input scope must permit conversion without reading context");
+        const auto opted_in = f.capture(true);
+        check(opted_in.available && opted_in.contains_unknown_scope && opted_in.before == U"前" && opted_in.after == U"後",
+              "empty input scope lost its unknown-context opt-in");
+    }
+    {
         Field f(L"前語後", 1, 2); f.context->app_property_status = S_FALSE;
         check(f.capture(true).permission == InputPermission::Unsupported, "unsupported app property misclassified");
         f.context->app_property_status = E_FAIL; f.context->doc->reads = 0;

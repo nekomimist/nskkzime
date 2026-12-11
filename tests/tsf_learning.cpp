@@ -229,16 +229,19 @@ int wmain(int argc, wchar_t** argv) {
         until([&] { return read_user_dictionary(file).revision() == 5; });
         check(read_user_dictionary(file).lookup({U"みち"}).empty(), "registered word deletion not durable");
 
-        // Hosts without a usable input scope (Office etc.) learn, register and delete like ordinary fields.
-        context.Attach(new test_host::Context); context->unknown_scope = true;
+        // Hosts can explicitly report a missing input scope on the property or its value.
+        context.Attach(new test_host::Context); context->input_scope.reset();
         type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
-        check(context->doc->text == L"漢字", "deleted learning still ranked first");
+        check(context->doc->text == L"漢字" && host->ui && SUCCEEDED(host->ui.As(&list)),
+              "empty input scope suppressed the candidate list or changed its first entry");
         key(keys.Get(), context.Get(), VK_RETURN);
         until([&] { return read_user_dictionary(file).revision() == 6; });
         check(read_user_dictionary(file).lookup({U"かんじ"})[0].text == U"漢字", "unknown-scope commit not learned");
-        context.Attach(new test_host::Context); context->unknown_scope = true;
+        context.Attach(new test_host::Context); context->input_scope.reset();
         type(keys.Get(), context.Get(), "/unscoped"); key(keys.Get(), context.Get(), VK_SPACE);
-        check(context->doc->text == L"unscoped" && host->ui, "unknown-scope field did not open registration");
+        GUID editor_id{};
+        check(context->doc->text == L"unscoped" && host->ui && SUCCEEDED(host->ui->GetGUID(&editor_id)) &&
+              editor_id == registration_ui_guid, "empty input scope suppressed the registration editor");
         type(keys.Get(), context.Get(), "kana"); key(keys.Get(), context.Get(), VK_RETURN);
         check(context->doc->text == L"かな", "unknown-scope registration not applied");
         until([&] { return read_user_dictionary(file).revision() == 7; });
