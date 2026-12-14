@@ -18,7 +18,6 @@ struct PendingInference {
 class InferenceSession {
 public:
     std::unique_ptr<InferenceClient> client;
-    bool allow_unknown_context = false;
     InferencePolicy policy;
     std::optional<PendingInference> pending;
     std::uint64_t sequence = 0, generation = 0;

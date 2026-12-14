@@ -248,7 +248,7 @@ std::optional<InferenceConfig> inference_config(const ContainerConfiguration& re
     InferenceConfig config;
     config.container = true; config.timeout_ms = settings.timeout_ms; config.policy = settings.policy;
     config.container_generation = remote.generation;
-    config.log_input = settings.log_input; config.allow_unknown_context = settings.allow_unknown_context;
+    config.log_input = settings.log_input;
     return config;
 }
 std::optional<InferenceConfig> inference_config(const RuntimeConfiguration& runtime) {
@@ -264,7 +264,6 @@ std::optional<InferenceConfig> inference_config(const RuntimeConfiguration& runt
     config.idle_ms = settings.idle_seconds * 1000;
     config.policy = settings.policy;
     config.log_input = settings.log_input; config.log_directory = settings.log_directory;
-    config.allow_unknown_context = settings.allow_unknown_context;
     config.token = zenz_token(config);
     (void)inference_pipe_name(config.token);
     return config;

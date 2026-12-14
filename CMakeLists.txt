@@ -211,6 +211,7 @@ if(WIN32)
     add_test(NAME tool_launcher COMMAND tool_launcher_tests)
     set_tests_properties(tool_launcher PROPERTIES TIMEOUT 20)
     find_program(NSKKZIME_PWSH NAMES pwsh REQUIRED)
+    add_test(NAME input_scope_summary COMMAND ${NSKKZIME_PWSH} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/input_scope_summary.ps1)
     add_test(NAME scoop COMMAND ${NSKKZIME_PWSH} -NoProfile -File ${CMAKE_CURRENT_SOURCE_DIR}/tests/scoop_tests.ps1
       -ScoopScript ${CMAKE_CURRENT_SOURCE_DIR}/scripts/scoop.ps1 -BuildDirectory ${CMAKE_CURRENT_BINARY_DIR}
       -NativeSetup $<TARGET_FILE:nskkzime_setup>)

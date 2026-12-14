@@ -172,17 +172,24 @@ int main() {
                  "input-log-directory=relative", "input-log-directory=\\\\server\\share", "input-log-directory=C:\\a\ninput-log-directory=C:\\b"})
                 rejects([&] { parse_settings(std::string("version=1\n") + invalid); });
         }},
-        {"settings/unknown-context-is-explicit-and-independent", [&] {
-            auto settings = parse_settings("version=1\n");
-            require(!settings.zenz.allow_unknown_context,"old settings enabled unknown context");
-            settings.zenz.allow_unknown_context = true;
-            const auto file = files.path(L"unknown-context.ini"); save_settings(file,settings);
-            const auto loaded=read_settings(file);
-            require(loaded.zenz.allow_unknown_context && !loaded.zenz.log_input && !loaded.zenz.policy.learn_fallback,"context opt-in changed persistence");
-            settings.zenz.allow_unknown_context=false; save_settings(file,settings);
-            require(!read_settings(file).zenz.allow_unknown_context,"context opt-out lost");
-            require(!parse_settings("version=1\nzenz-unknown-context=off\n").zenz.allow_unknown_context,"explicit off lost");
-            for(const auto invalid:{"zenz-unknown-context=yes","zenz-unknown-context=on\nzenz-unknown-context=off"})
+        {"settings/input-scope-policy-and-legacy-consent", [&] {
+            for (const auto line : {"", "zenz-unknown-context=off", "input-scope-policy=standard"})
+                require(parse_settings(std::string("version=1\n") + line).input_scope_policy == InputScopePolicy::Standard,
+                        "default input scope policy changed");
+            auto settings = parse_settings("version=1\nlearning=off\nzenz-unknown-context=on\n");
+            require(settings.input_scope_policy == InputScopePolicy::Context, "legacy consent widened");
+            const auto file = files.path(L"unknown-context.ini");
+            for (auto policy : {InputScopePolicy::Context, InputScopePolicy::AllowEFail, InputScopePolicy::Standard}) {
+                settings.input_scope_policy = policy;
+                save_settings(file, settings);
+                const auto loaded = read_settings(file);
+                require(loaded.input_scope_policy == policy && !loaded.learning && !loaded.zenz.enabled && !loaded.zenz.log_input,
+                        "input scope policy or independent settings changed");
+            }
+            for (const auto invalid : {"zenz-unknown-context=yes", "zenz-unknown-context=on\nzenz-unknown-context=off",
+                     "input-scope-policy=on", "input-scope-policy=context\ninput-scope-policy=standard",
+                     "input-scope-policy=allow-e-fail\nzenz-unknown-context=off",
+                     "zenz-unknown-context=on\ninput-scope-policy=allow-e-fail"})
                 rejects([&]{parse_settings(std::string("version=1\n")+invalid);});
         }},
         {"settings/zenz-policy-roundtrip-and-bounds", [&] {

@@ -410,6 +410,51 @@ int wmain(int argc, wchar_t** argv) {
             context->scope_query = {};
         }
         check(read_user_dictionary(file).revision() == 11, "UI recovery, protected notices or permission reentry persisted input");
+        // Scope policy must also work with zenz disabled. Use a fresh service and dictionary.
+        service->Deactivate(); keys.Reset(); service.Reset(); host.Attach(new test_host::Manager);
+        const auto office = root / L"office";
+        const auto office_file = office / L"user-dictionary.nskkdb";
+        use_isolated_settings(office, "input-scope-policy=allow-e-fail\ndictionary=" + settings_path(argv[2]) + "\n");
+        check(SUCCEEDED(factory->CreateInstance(nullptr, IID_PPV_ARGS(&service))), "office service failed");
+        service.As(&keys);
+        check(SUCCEEDED(service->ActivateEx(host.Get(), 1, 0)), "office activation failed"); wait_for_dictionary();
+        auto office_field = [&] {
+            context.Attach(new test_host::Context);
+            context->scope_value_status = E_FAIL;
+        };
+        office_field();
+        type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
+        check(host->ui && SUCCEEDED(host->ui.As(&list)), "E_FAIL opt-in suppressed candidate list");
+        list.Reset();
+        key(keys.Get(), context.Get(), VK_RETURN);
+        check(!host->ui && context->doc->text == L"漢字", "ordinary E_FAIL commit reported a restriction");
+        until([&] { return !read_user_dictionary(office_file).lookup({U"かんじ"}).empty(); });
+        office_field();
+        type(keys.Get(), context.Get(), "/office"); key(keys.Get(), context.Get(), VK_SPACE);
+        check(host->ui && SUCCEEDED(host->ui->GetGUID(&editor_id)) && editor_id == registration_ui_guid,
+              "E_FAIL opt-in blocked registration");
+        type(keys.Get(), context.Get(), "kana"); key(keys.Get(), context.Get(), VK_RETURN);
+        until([&] { return !read_user_dictionary(office_file).lookup({U"office"}).empty(); });
+        office_field();
+        type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
+        type(keys.Get(), context.Get(), "Xyes"); key(keys.Get(), context.Get(), VK_RETURN);
+        key(keys.Get(), context.Get(), VK_ESCAPE); key(keys.Get(), context.Get(), VK_ESCAPE);
+        until([&] { return read_user_dictionary(office_file).lookup({U"かんじ"}).empty(); });
+        const auto revision = read_user_dictionary(office_file).revision();
+        for (const auto status : {S_OK, S_FALSE, E_INVALIDARG}) {
+            office_field();
+            type(keys.Get(), context.Get(), "Kanji"); key(keys.Get(), context.Get(), VK_SPACE);
+            context->doc->after_write = [&, status] {
+                context->scope_value_status = status;
+                context->input_scope = IS_PRIVATE;
+            };
+            // Enter on the displayed candidate skips SetText and the host callback.
+            check(key(keys.Get(), context.Get(), '2') && context->scope_value_status == status &&
+                  context->input_scope == IS_PRIVATE, "host did not change scope during confirmation");
+            context->doc->after_write = {};
+        }
+        Sleep(300);
+        check(read_user_dictionary(office_file).revision() == revision, "E_FAIL opt-in bypassed post-commit validation");
         service->Deactivate(); keys.Reset(); service.Reset(); factory.Reset(); host.Reset(); context.Reset();
         std::cout << "PASS cached TSF learning, transactional registration, immediate reuse, recursive cancel, private and unknown scopes, focus/UI failure\n";
         result = 0;

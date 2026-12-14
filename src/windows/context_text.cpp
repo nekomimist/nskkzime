@@ -1,6 +1,4 @@
 #include "context_text.h"
-#include <initguid.h>
-#include <inputscope.h>
 #include <wrl/client.h>
 #include <array>
 #include <optional>
@@ -9,39 +7,6 @@
 
 namespace nskkzime::windows {
 using Microsoft::WRL::ComPtr;
-InputPermission input_permission(ITfContext* context, ITfRange* range, TfEditCookie cookie) {
-    if (!context || !range) return InputPermission::Unavailable;
-    ComPtr<ITfReadOnlyProperty> property;
-    const auto property_status = context->GetAppProperty(GUID_PROP_INPUTSCOPE, &property);
-    if (property_status == E_NOTIMPL || property_status == S_FALSE) return InputPermission::Unsupported;
-    if (property_status != S_OK || !property) return InputPermission::Unavailable;
-    VARIANT value; VariantInit(&value);
-    const auto hr = property->GetValue(cookie, range, &value);
-    // A context owner can successfully return VT_EMPTY for an unsupported attribute.
-    // GetValue(S_FALSE) also covers partial/mixed ranges, possibly including a password.
-    auto result = InputPermission::Unavailable;
-    if (hr == S_OK && value.vt == VT_EMPTY) {
-        result = InputPermission::Unsupported;
-    } else if (hr == S_OK && value.vt == VT_UNKNOWN && value.punkVal) {
-        ComPtr<ITfInputScope> scope;
-        if (SUCCEEDED(value.punkVal->QueryInterface(IID_PPV_ARGS(&scope))) && scope) {
-            InputScope* values = nullptr; UINT count = 0;
-            if (scope->GetInputScopes(&values, &count) == S_OK && count && values) {
-                result = InputPermission::Allowed;
-                for (UINT i = 0; i < count; ++i) {
-                    if (values[i] == IS_PRIVATE) result = InputPermission::Private;
-                    if (values[i] == IS_PASSWORD || values[i] == IS_NUMERIC_PASSWORD || values[i] == IS_NUMERIC_PIN ||
-                        values[i] == IS_ALPHANUMERIC_PIN || values[i] == IS_ALPHANUMERIC_PIN_SET) {
-                        result = InputPermission::Masked;
-                        break;
-                    }
-                }
-            }
-            CoTaskMemFree(values);
-        }
-    }
-    VariantClear(&value); return result;
-}
 namespace {
 constexpr std::size_t limit = 40;
 constexpr LONG units = static_cast<LONG>(limit * 2 + 1);
@@ -84,9 +49,11 @@ std::wstring display(std::u32string_view text) {
     return result;
 }
 }
-SurroundingText surrounding_text(ITfContext* context, ITfRange* target, TfEditCookie cookie, bool allow_unknown_scope) {
+SurroundingText surrounding_text(ITfContext* context, ITfRange* target, TfEditCookie cookie, InputScopePolicy policy,
+                                 ScopePurpose purpose) {
     SurroundingText result;
-    result.permission = input_permission(context, target, cookie);
+    result.permission = input_permission(context, target, cookie, policy, {purpose});
+    const bool allow_unknown_scope = policy != InputScopePolicy::Standard && purpose != ScopePurpose::InputLog;
     const auto permitted = [allow_unknown_scope](InputPermission permission) {
         return permission == InputPermission::Allowed || (allow_unknown_scope && permission == InputPermission::Unsupported);
     };
@@ -104,7 +71,8 @@ SurroundingText surrounding_text(ITfContext* context, ITfRange* target, TfEditCo
         lengths[i] = i == 0 ? -shifted : shifted;
         // Empty ranges at document/region boundaries need no text access.
         if (lengths[i]) {
-            const auto permission = input_permission(context, range.Get(), cookie);
+            const auto permission = input_permission(context, range.Get(), cookie, policy,
+                {purpose, ScopeTiming::Check, i == 0 ? ScopeRange::Before : ScopeRange::After});
             if (!permitted(permission)) return result;
             result.contains_unknown_scope |= permission == InputPermission::Unsupported;
         }

@@ -14,7 +14,7 @@
   target_link_libraries(nskkzime_tsf_support PUBLIC nskkzime_inference nskkzime_ui_theme gdi32 advapi32)
   # The DLL and adapter tests share one compiled implementation.
   add_library(nskkzime_tsf_adapter STATIC src/windows/text_service.cpp src/windows/display_attributes.cpp
-    src/windows/candidate_ui.cpp src/windows/input_mode.cpp src/windows/context_text.cpp src/windows/mode_notice.cpp
+    src/windows/candidate_ui.cpp src/windows/input_mode.cpp src/windows/context_text.cpp src/windows/input_scope.cpp src/windows/mode_notice.cpp
     src/windows/registration_clipboard.cpp)
   target_link_libraries(nskkzime_tsf_adapter PUBLIC nskkzime_tsf_support ole32 oleaut32 advapi32 uuid user32 gdi32)
   add_library(nskkzime_tsf SHARED src/windows/module.cpp

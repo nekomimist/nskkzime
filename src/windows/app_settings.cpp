@@ -66,17 +66,31 @@ bool off_keys_excluded(const AppSettings& settings, std::wstring_view executable
             static_cast<int>(executable.size()), TRUE) == CSTR_EQUAL;
     });
 }
+InputScopePolicy parse_input_scope_policy(std::string_view value) {
+    if (value == "standard") return InputScopePolicy::Standard;
+    if (value == "context") return InputScopePolicy::Context;
+    if (value == "allow-e-fail") return InputScopePolicy::AllowEFail;
+    throw std::invalid_argument("input-scope-policy must equal standard, context or allow-e-fail");
+}
+std::wstring input_scope_policy_status(InputScopePolicy policy) {
+    switch (policy) {
+    case InputScopePolicy::Standard: return L"入力属性: 標準";
+    case InputScopePolicy::Context: return L"入力属性: 属性非対応の欄でも周辺本文を zenz に渡す";
+    case InputScopePolicy::AllowEFail:
+        return L"入力属性: 属性非対応の欄でも周辺本文を zenz に渡し、GetValue の E_FAIL は通常扱い（学習・入力ログの対象）";
+    }
+    throw std::invalid_argument("invalid input scope policy");
+}
 std::wstring zenz_settings_status(const ZenzSettings& settings) {
-    const auto context = std::wstring(L"\r\n属性不明の周辺本文: ") + (settings.allow_unknown_context ? L"ローカル推論に利用（学習・入力ログの許可とは独立）" : L"取得しない");
     const auto logging = settings.log_input ? L"\r\n入力ログ: オン（読み・周辺本文・候補を保存） / 保存先: " + settings.log_directory.native() : std::wstring(L"\r\n入力ログ: オフ");
-    if (!settings.enabled) return L"推論設定: オフ（入力ログも動作しません）" + context + logging;
+    if (!settings.enabled) return L"推論設定: オフ（入力ログも動作しません）" + logging;
     return L"推論設定: zenz / モデル: " + settings.model.native() + L"\r\nサーバー: " +
         (settings.server.empty() ? std::wstring(L"IMEと同じ版を使用") : L"開発用の上書き " + settings.server.native()) +
         L"\r\nスレッド: " + std::to_wstring(settings.threads) + L" / 期限: " + std::to_wstring(settings.timeout_ms) + L" ms" +
         L" / サーバー待機: " + std::to_wstring(settings.idle_seconds) + L" 秒"+
         L"\r\n長い読みの生成: "+std::to_wstring(settings.policy.long_min_length)+L"文字（0は無効） / 候補採点: "+(settings.policy.rerank ? L"on" : L"off")+
         L" / 採点への選び直しの学習: "+(settings.policy.rerank_learn ? L"on" : L"off")+
-        L" / 短い生成候補の学習: "+(settings.policy.learn_fallback ? L"on" : L"off") + context + logging;
+        L" / 短い生成候補の学習: "+(settings.policy.learn_fallback ? L"on" : L"off") + logging;
 }
 void validate_ui_settings(const UiSettings& settings) {
     const auto& font = settings.font;

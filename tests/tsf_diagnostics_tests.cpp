@@ -8,6 +8,7 @@
 #include "isolated_settings.h"
 #include "tsf_test_host.h"
 #include <nlohmann/json.hpp>
+#include <wrl/implements.h>
 #include <fstream>
 #include <iostream>
 
@@ -46,10 +47,12 @@ struct Session {
     ComPtr<ITfKeyEventSink> keys;
     ComPtr<test_host::Manager> host;
     ComPtr<test_host::Context> context;
-    Session(const std::filesystem::path& root, bool enabled) {
+    Session(const std::filesystem::path& root, bool enabled, bool dictionary = false) {
         std::filesystem::create_directories(root);
+        const auto file = root / L"words.skk";
+        if (dictionary) std::ofstream(file, std::ios::binary) << "かんじ /漢字/感じ/\n";
         use_isolated_settings(root, "learning=off\ntsf-log=" + std::string(enabled ? "on" : "off") +
-            "\ntsf-log-directory=" + settings_path(root) + "\n");
+            "\ntsf-log-directory=" + settings_path(root) + "\n" + (dictionary ? "dictionary=" + settings_path(file) + "\n" : ""));
         check(SUCCEEDED(create_text_service(IID_PPV_ARGS(&service))), "create service"); service.As(&keys);
         host.Attach(new test_host::Manager); context.Attach(new test_host::Context);
         check(SUCCEEDED(service->ActivateEx(host.Get(), 1, 0)), "activate service");
@@ -104,6 +107,126 @@ Outcome scenario(const std::filesystem::path& root, bool enabled) {
     s.context->reject_session = true; s.host->events->OnSetFocus(nullptr, s.context->document_manager.Get());
     s.context->reject_session = false; old->terminate();
     return {s.context->doc->text, s.context->doc->reads, s.context->doc->writes, s.context->selection_reads, s.context->selection_writes, s.context->layout_queries};
+}
+class Segments final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IEnumTfRanges> {
+public:
+    std::shared_ptr<test_host::Document> doc;
+    LONG position = 0;
+    HRESULT STDMETHODCALLTYPE Next(ULONG count, ITfRange** out, ULONG* fetched) override {
+        if (count != 1) return E_INVALIDARG;
+        *out = new test_host::Range(doc, position, position + 1);
+        ++position; *fetched = 1; return S_OK; // Never stops, to exercise the probe limit.
+    }
+    HRESULT STDMETHODCALLTYPE Skip(ULONG) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Reset() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Clone(IEnumTfRanges**) override { return E_NOTIMPL; }
+};
+void input_scope_checks(const std::filesystem::path& root) {
+    std::filesystem::create_directory(root);
+    ComPtr<test_host::Context> context; context.Attach(new test_host::Context);
+    context->doc->text = L"private text"; context->doc->caret = 12;
+    ComPtr<test_host::Range> target; target.Attach(new test_host::Range(context->doc, 0, 12));
+    const ScopeCheck check_commit{ScopePurpose::Learning, ScopeTiming::BeforeCommit};
+    int queries = 0;
+    context->scope_query = [&](ITfRange* range, InputScope& scope) {
+        ++queries;
+        const auto* r = static_cast<test_host::Range*>(range);
+        if (r->end - r->start > 1) return S_FALSE;
+        scope = r->end == 2 ? IS_PRIVATE : IS_TEXT;
+        return S_OK;
+    };
+    context->scope_enumerate = [](IEnumTfRanges** out, ITfRange* range) {
+        auto parts = Microsoft::WRL::Make<Segments>();
+        parts->doc = static_cast<test_host::Range*>(range)->doc;
+        return parts.CopyTo(out);
+    };
+    auto commit = [&] {
+        check(input_permission(context.Get(), target.Get(), 1, InputScopePolicy::Standard, check_commit) == InputPermission::Unavailable,
+              "selection probe overrode the composition decision");
+    };
+    SetEnvironmentVariableW(L"NSKKZIME_SCOPE_PROBE", nullptr);
+    {
+        TsfDiagnosticScope callback(TsfDiagnosticLog::create({true, root}, false), TsfEvent::KeyDown, {});
+        commit();
+        check(queries == 1 && !context->selection_reads, "ordinary logging probed the host");
+    }
+    SetEnvironmentVariableW(L"NSKKZIME_SCOPE_PROBE", L"1");
+    commit();
+    check(queries == 2 && !context->selection_reads, "disabled logger probed the host");
+    auto log = TsfDiagnosticLog::create({true, root}, false);
+    SetEnvironmentVariableW(L"NSKKZIME_SCOPE_PROBE", nullptr);
+    {
+        TsfDiagnosticScope callback(log, TsfEvent::EditCallback, {}, 91);
+        commit();
+        check(queries == 14 && context->selection_reads == 1 && !context->doc->reads && !context->doc->writes &&
+              target->start == 0 && target->end == 12, "unbounded probe or changed document");
+        context->scope_query = {};
+        context->input_scope.reset();
+        check(input_permission(context.Get(), target.Get(), 1, InputScopePolicy::Standard, check_commit) == InputPermission::Unsupported, "empty scope changed");
+        context->app_property_status = E_FAIL;
+        input_permission(context.Get(), target.Get(), 1, InputScopePolicy::AllowEFail, {ScopePurpose::Candidates});
+        context->app_property_status = S_OK; context->input_scope = IS_PASSWORD;
+        check(input_permission(context.Get(), target.Get(), 1, InputScopePolicy::AllowEFail, check_commit) == InputPermission::Masked &&
+              context->selection_reads == 1, "protected field probed");
+        context->scope_value_status = E_FAIL;
+        check(input_permission(context.Get(), target.Get(), 1, InputScopePolicy::AllowEFail, check_commit) == InputPermission::Allowed &&
+              context->selection_reads == 1, "opted-in E_FAIL did not act like an ordinary field");
+        trace_tsf(TsfEvent::StateAccepted);
+    }
+    wait([&] { return contains(records(root), "state_accepted"); });
+    const auto rows = records(root);
+    auto has = [&](const char* kind, const char* step, const char* hr, const char* permission) {
+        return std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+            return row.at("event") == "input_scope" && row.at("request") == 91 && row.at("range_kind") == kind &&
+                row.at("step") == step && row.at("hr") == hr && row.at("permission") == permission;
+        });
+    };
+    check(has("composition", "get_value", "0x80004005", "allowed"), "E_FAIL or the effective decision missing from diagnostics");
+    check(has("composition", "get_value", "0x00000001", "unavailable") &&
+          has("composition", "get_value", "0x00000000", "unsupported") &&
+          has("composition", "get_app_property", "0x80004005", "unavailable") &&
+          has("composition", "get_input_scopes", "0x00000000", "masked") &&
+          has("segment", "get_input_scopes", "0x00000000", "private"), "scope classifications missing");
+    for (const auto kind : {"selection", "start", "end"})
+        check(has(kind, "get_input_scopes", "0x00000000", "allowed"), "missing comparison range");
+    bool limit = false;
+    for (const auto& row : rows) {
+        check(row.dump().find("private text") == std::string::npos, "scope trace leaked text");
+        if (row.at("event") != "input_scope") continue;
+        check(row.at("probes_enabled") == (row.at("request") == 91), "wrong probe setting");
+        if (row.at("step") == "limit") limit = row.at("result_known") == false;
+        if (row.at("step") == "get_value")
+            check((row.at("hr") == "0x80004005" ? row.at("variant_type").is_null() : row.at("variant_type") == "VT_EMPTY") &&
+                  row.at("query_interface_hr").is_null() &&
+                  row.at("get_input_scopes_hr").is_null() && row.at("scopes").is_null(), "unexecuted API reported as successful");
+        if (row.at("range_kind") == "selection")
+            check(row.at("scope_count") == 1 && row.at("scopes").at(0) == IS_TEXT, "wrong selection attribute");
+    }
+    check(limit, "truncated enumeration not marked");
+}
+
+void commit_scope_checks(const std::filesystem::path& root) {
+    SetEnvironmentVariableW(L"NSKKZIME_SCOPE_PROBE", L"1");
+    {
+        Session s(root, true, true);
+        SetEnvironmentVariableW(L"NSKKZIME_SCOPE_PROBE", nullptr);
+        check(s.key('K', true) && s.key('A') && s.key('N') && s.key('J') && s.key('I') && s.key(VK_SPACE), "conversion failed");
+        s.context->doc->after_write = [&] { s.context->scope_value_status = E_FAIL; };
+        check(s.key('2') && s.context->doc->text == L"感じ", "logging changed commit");
+        s.context->doc->after_write = {};
+    }
+    wait([&] { return contains(records(root), "deactivate"); });
+    bool before = false, after = false, enumeration = false;
+    for (const auto& row : records(root)) {
+        if (row.at("event") != "input_scope" || row.at("purpose") != "learning") continue;
+        if (row.at("range_kind") == "composition") {
+            before |= row.at("timing") == "before_commit" && row.at("permission") == "allowed";
+            after |= row.at("timing") == "after_commit" && row.at("get_value_hr") == "0x80004005" &&
+                     row.at("permission") == "unavailable";
+        }
+        enumeration |= row.at("step") == "enum_ranges" && row.at("hr") == "0x80004001";
+    }
+    check(before && after && enumeration, "commit phases or failed enumeration missing");
 }
 void checks_and_scopes(const std::filesystem::path& root) {
     auto log = TsfDiagnosticLog::create({true, root}, false); check(log != nullptr, "log unavailable");
@@ -231,6 +354,8 @@ int main() {
         }), "unresolved focus was replaced by the owned context in diagnostics");
         for (const auto& row : rows) check(row.dump().find("く") == std::string::npos && !row.contains("key_code"), "typed content logged");
         const auto checks = root / L"checks"; std::filesystem::create_directory(checks); checks_and_scopes(checks);
+        input_scope_checks(root / L"attributes");
+        commit_scope_checks(root / L"commit");
         const auto shutdown = root / L"shutdown"; std::filesystem::create_directory(shutdown); shutdown_drain(shutdown);
         const auto caps = root / L"limits"; std::filesystem::create_directory(caps); limits(caps);
         std::cout << "PASS TSF logging neutrality, reset/API reasons, nesting, async correlation, privacy, opt-in, queue/file caps and unavailable status\n";

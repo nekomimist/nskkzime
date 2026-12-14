@@ -106,8 +106,13 @@ const SettingField setting_fields[] = {
     {"inference", "duplicate inference setting", [](AppSettings& s, std::string_view value) {
         s.zenz.enabled = parse_choice(value, "zenz", true, "off", false, "inference must equal zenz or off");
     }},
-    {"zenz-unknown-context", "duplicate inference setting", [](AppSettings& s, std::string_view value) {
-        s.zenz.allow_unknown_context = parse_toggle(value, "zenz-unknown-context must equal on or off");
+    {"input-scope-policy", "duplicate input scope policy", [](AppSettings& s, std::string_view value) {
+        s.input_scope_policy = parse_input_scope_policy(value);
+    }},
+    {"zenz-unknown-context", "duplicate input scope policy", [](AppSettings& s, std::string_view value) {
+        // Legacy consent only covered local context, never learning or logging on E_FAIL.
+        s.input_scope_policy = parse_toggle(value, "zenz-unknown-context must equal on or off")
+            ? InputScopePolicy::Context : InputScopePolicy::Standard;
     }},
     {"input-log", "duplicate inference setting", [](AppSettings& s, std::string_view value) {
         s.zenz.log_input = parse_toggle(value, "input-log must equal on or off");
@@ -199,7 +204,12 @@ std::string serialize(const AppSettings& settings) {
         bytes += settings.tsf_log.enabled ? "tsf-log=on\n" : "tsf-log=off\n";
         if (!settings.tsf_log.directory.empty()) bytes += "tsf-log-directory=" + utf8_message(settings.tsf_log.directory.native()) + "\n";
     }
-    if (settings.zenz.allow_unknown_context) bytes += "zenz-unknown-context=on\n";
+    switch (settings.input_scope_policy) {
+    case InputScopePolicy::Standard: break;
+    case InputScopePolicy::Context: bytes += "input-scope-policy=context\n"; break;
+    case InputScopePolicy::AllowEFail: bytes += "input-scope-policy=allow-e-fail\n"; break;
+    default: throw std::invalid_argument("invalid input scope policy");
+    }
     if (settings.zenz.log_input || !settings.zenz.log_directory.empty()) {
         bytes += settings.zenz.log_input ? "input-log=on\n" : "input-log=off\n";
         if (!settings.zenz.log_directory.empty()) bytes += "input-log-directory=" + utf8_message(settings.zenz.log_directory.native()) + "\n";
@@ -268,7 +278,8 @@ AppSettings parse_settings(std::string_view bytes) {
         const auto field = std::find_if(std::begin(setting_fields), std::end(setting_fields),
             [key](const auto& entry) { return entry.key == key; });
         if (field == std::end(setting_fields)) throw std::invalid_argument("unknown settings key");
-        if (field->duplicate_error && !seen.insert(key).second) throw std::invalid_argument(field->duplicate_error);
+        const auto canonical_key = key == "zenz-unknown-context" ? std::string_view("input-scope-policy") : key;
+        if (field->duplicate_error && !seen.insert(canonical_key).second) throw std::invalid_argument(field->duplicate_error);
         field->assign(settings, value);
     }
     if (!seen.contains("version")) throw std::invalid_argument("settings version is missing");

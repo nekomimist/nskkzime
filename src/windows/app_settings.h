@@ -9,6 +9,10 @@
 #include <vector>
 
 namespace nskkzime::windows {
+enum class InputScopePolicy { Standard, Context, AllowEFail };
+InputScopePolicy parse_input_scope_policy(std::string_view);
+std::wstring input_scope_policy_status(InputScopePolicy);
+
 struct ZenzSettings {
     bool enabled = false;
     std::filesystem::path model, server;
@@ -18,7 +22,6 @@ struct ZenzSettings {
     InferencePolicy policy;
     bool log_input = false;
     std::filesystem::path log_directory;
-    bool allow_unknown_context = false;
 };
 struct AppSettings {
     std::vector<std::filesystem::path> dictionaries; // Highest priority first.
@@ -36,6 +39,7 @@ struct AppSettings {
     InputMethod input_method = InputMethod::Skk;
     AzikKeyboard azik_keyboard = AzikKeyboard::Jp106;
     AzikOptions azik_options;
+    InputScopePolicy input_scope_policy = InputScopePolicy::Standard;
 };
 void validate_zenz_settings(const ZenzSettings&, bool check_files = false);
 void validate_tsf_log_settings(const AppSettings::TsfLogSettings&, bool check_files = false);

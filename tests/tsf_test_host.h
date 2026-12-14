@@ -312,6 +312,7 @@ public:
     HRESULT value_status = S_OK;
     bool require_text_range = false;
     std::function<HRESULT(ITfRange*, InputScope&)> query;
+    std::function<HRESULT(IEnumTfRanges**, ITfRange*)> enumerate;
     TEST_REFS(ScopeProperty);
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
         *out = nullptr; if (iid != IID_IUnknown && iid != IID_ITfReadOnlyProperty) return E_NOINTERFACE;
@@ -329,7 +330,9 @@ public:
         auto* value = new InputScopeValue; value->value = selected_scope;
         VariantInit(out); out->vt = VT_UNKNOWN; out->punkVal = value; return S_OK;
     }
-    UNUSED_METHOD(EnumRanges, TfEditCookie, IEnumTfRanges**, ITfRange*)
+    HRESULT STDMETHODCALLTYPE EnumRanges(TfEditCookie, IEnumTfRanges** out, ITfRange* target) override {
+        return enumerate ? enumerate(out, target) : E_NOTIMPL;
+    }
     UNUSED_METHOD(GetContext, ITfContext**)
 };
 class ContextView final : public ITfContextView {
@@ -380,6 +383,7 @@ public:
     bool scope_requires_text_range = false;
     std::optional<InputScope> input_scope = IS_DEFAULT;
     std::function<HRESULT(ITfRange*, InputScope&)> scope_query;
+    std::function<HRESULT(IEnumTfRanges**, ITfRange*)> scope_enumerate;
     bool reject_edit_sink = false, reject_layout_sink = false;
     unsigned unadvises = 0;
     ComPtr<ITfTextEditSink> edits;
@@ -479,7 +483,7 @@ public:
         if (app_property_status != S_OK) return app_property_status;
         auto* property = new ScopeProperty; property->scope = input_scope;
         property->value_status = scope_value_status; property->require_text_range = scope_requires_text_range;
-        property->query = scope_query;
+        property->query = scope_query; property->enumerate = scope_enumerate;
         *out = property; return S_OK;
     }
     UNUSED_METHOD(TrackProperties, const GUID**, ULONG, const GUID**, ULONG, ITfReadOnlyProperty**)

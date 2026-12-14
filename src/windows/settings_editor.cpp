@@ -11,7 +11,8 @@ SettingsCheck check_settings_draft(const AppSettings& settings) {
         configuration.settings = settings;
         const auto dictionaries = load_dictionaries(configuration);
         const auto romaji = load_romaji_rules(configuration);
-        result.report = dictionaries.status + L"\r\n" + romaji.status + L"\r\n" + zenz_settings_status(settings.zenz) +
+        result.report = dictionaries.status + L"\r\n" + romaji.status + L"\r\n" +
+            input_scope_policy_status(settings.input_scope_policy) + L"\r\n" + zenz_settings_status(settings.zenz) +
             L"\r\n" + candidate_settings_status(settings.candidates) + L"\r\n" + ui_settings_status(settings.ui) +
             L"\r\n" + tsf_log_settings_status(settings.tsf_log);
         validate_zenz_settings(settings.zenz, true);

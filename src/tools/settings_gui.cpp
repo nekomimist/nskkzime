@@ -168,10 +168,10 @@ struct PageHandles {
     // Input & Keys
     HWND lbl_method = nullptr, lbl_azik = nullptr, lbl_azik_kana_key = nullptr;
     HWND lbl_romaji_file = nullptr, lbl_romaji_desc = nullptr;
+    HWND lbl_scope = nullptr, lbl_scope_desc = nullptr;
     HWND lbl_startup_desc = nullptr, lbl_off_desc = nullptr, lbl_off_name = nullptr, lbl_off_note = nullptr;
     // Inference
     HWND lbl_model = nullptr, lbl_server_note = nullptr, lbl_zenz_note = nullptr;
-    HWND lbl_context_desc = nullptr;
     HWND btn_adv_toggle = nullptr;
     std::array<HWND, 9> adv_labels{};
     std::array<HWND, 9> adv_units{};
@@ -945,8 +945,7 @@ void update_enabled(Editor& editor) {
     set_enabled(p_input, IDC_OFF_KEY_BROWSE, editor.off_key_exclusions.size() < 32);
 
     const bool zenz_on = is_checked(p_infer, IDC_ZENZ);
-    for (const int id : {IDC_MODEL, IDC_MODEL_BROWSE, IDC_RERANK, IDC_RERANK_LEARN, IDC_LEARN_GENERATED,
-                         IDC_ALLOW_UNKNOWN_CONTEXT}) {
+    for (const int id : {IDC_MODEL, IDC_MODEL_BROWSE, IDC_RERANK, IDC_RERANK_LEARN, IDC_LEARN_GENERATED}) {
         set_enabled(p_infer, id, zenz_on);
     }
 
@@ -1041,6 +1040,8 @@ void reload(Editor& editor) {
         set_checked(p_input, IDC_CUSTOM_ROMAJI, !settings.romaji_rules.empty());
         set_item_text(p_input, IDC_ROMAJI_PATH, settings.romaji_rules.native());
         set_checked(p_input, IDC_STARTUP_IME_OFF, settings.startup_ime_off);
+        SendDlgItemMessageW(p_input, IDC_INPUT_SCOPE_POLICY, CB_SETCURSEL,
+            static_cast<WPARAM>(settings.input_scope_policy), 0);
         editor.off_key_exclusions = settings.off_key_exclusions;
         set_item_text(p_input, IDC_OFF_KEY_NAME, L"");
         refresh_off_key_list(editor);
@@ -1051,7 +1052,6 @@ void reload(Editor& editor) {
         set_checked(p_infer, IDC_RERANK, zenz.policy.rerank);
         set_checked(p_infer, IDC_RERANK_LEARN, zenz.policy.rerank_learn);
         set_checked(p_infer, IDC_LEARN_GENERATED, zenz.policy.learn_fallback);
-        set_checked(p_infer, IDC_ALLOW_UNKNOWN_CONTEXT, zenz.allow_unknown_context);
         set_spin_number(p_infer, IDC_THREADS, IDC_THREADS_SPIN, zenz.threads);
         set_spin_number(p_infer, IDC_TIMEOUT, IDC_TIMEOUT_SPIN, zenz.timeout_ms);
         set_spin_number(p_infer, IDC_IDLE_SECONDS, IDC_IDLE_SECONDS_SPIN, zenz.idle_seconds);
@@ -1102,6 +1102,10 @@ AppSettings build_draft(Editor& editor) {
     result.off_key_exclusions = editor.off_key_exclusions;
     result.learning = is_checked(p_dict, IDC_LEARNING);
     result.startup_ime_off = is_checked(p_input, IDC_STARTUP_IME_OFF);
+    const auto scope = SendDlgItemMessageW(p_input, IDC_INPUT_SCOPE_POLICY, CB_GETCURSEL, 0, 0);
+    if (scope < 0 || scope > static_cast<LRESULT>(InputScopePolicy::AllowEFail))
+        throw std::invalid_argument("入力属性を取得できない場合の動作を選んでください。");
+    result.input_scope_policy = static_cast<InputScopePolicy>(scope);
 
     result.candidates.show_after = parse_setting_number<unsigned>(
         get_item_text(p_appear, IDC_CANDIDATE_SHOW_AFTER), L"候補一覧のSpace回数", 1, 99);
@@ -1136,7 +1140,6 @@ AppSettings build_draft(Editor& editor) {
     zenz.policy.rerank = is_checked(p_infer, IDC_RERANK);
     zenz.policy.rerank_learn = is_checked(p_infer, IDC_RERANK_LEARN);
     zenz.policy.learn_fallback = is_checked(p_infer, IDC_LEARN_GENERATED);
-    zenz.allow_unknown_context = is_checked(p_infer, IDC_ALLOW_UNKNOWN_CONTEXT);
 
     zenz.threads = parse_setting_number<unsigned>(get_item_text(p_infer, IDC_THREADS), L"スレッド数", 1, 64);
     zenz.timeout_ms = parse_setting_number<unsigned>(get_item_text(p_infer, IDC_TIMEOUT), L"生成の期限", 1, 10000);
@@ -1520,6 +1523,17 @@ void create_pages(Editor& editor) {
         handles.lbl_romaji_desc = make_static(p,
             L"独自ルールは選んだ入力方式への追加・上書きです。読み込めないルールは保存しません。", static_role_secondary);
 
+        handles.lbl_scope = make_static(p, L"入力属性を取得できない場合の動作(&U)");
+        const HWND cb_scope = make_combo(p, IDC_INPUT_SCOPE_POLICY);
+        for (const auto label : {L"標準（既定）", L"属性非対応の欄でも周辺本文を zenz に渡す",
+                                 L"周辺本文を zenz に渡し、E_FAIL の欄を通常扱いにする"})
+            SendMessageW(cb_scope, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        handles.lbl_scope_desc = make_static(p,
+            L"Word や Outlook などで GetValue が E_FAIL を返すと、標準では学習や候補一覧を制限します。\n"
+            L"通常扱いにすると、すべてのアプリでこのエラーが出た欄も学習・推論・入力ログの対象になります。"
+            L"各機能のオン／オフは変わりません。パスワード・private・PIN と判明した欄は引き続き保護します。",
+            static_role_secondary);
+
         make_checkbox(p, L"アプリ起動時に IME をオフにする(&I)", IDC_STARTUP_IME_OFF, editor);
         handles.lbl_startup_desc = make_static(p,
             L"起動後は半角／全角・Ctrl+Space・IME ON キーで通常どおり切り替えられます。", static_role_secondary);
@@ -1554,12 +1568,6 @@ void create_pages(Editor& editor) {
         make_checkbox(p, L"短い読みの追加生成候補を学習する(&L)", IDC_LEARN_GENERATED, editor);
         handles.lbl_zenz_note = make_static(p,
             L"長い読みの生成候補は学習しません。推論が使えなくても辞書入力は継続できます。", static_role_secondary);
-
-        make_checkbox(p, L"入力属性が不明でも周辺本文を利用する(&U)", IDC_ALLOW_UNKNOWN_CONTEXT, editor);
-        handles.lbl_context_desc = make_static(p,
-            L"Word など入力欄の属性を取得できないアプリでも、前後各 40 文字までをこの PC 内の zenz に渡して変換します。\n"
-            L"パスワード・private・PIN と確認できた欄は読みません。属性不明の欄では入力ログも記録しません。",
-            static_role_secondary);
 
         handles.btn_adv_toggle = make_button(p, L"詳細パラメーター（スレッド数・期限・採点しきい値）",
             IDC_ADVANCED_TOGGLE, editor, ButtonKind::Expander);
@@ -1619,7 +1627,7 @@ void create_pages(Editor& editor) {
 
         make_checkbox(p, L"推論の入力ログを保存する（本文・候補を含む）(&L)", IDC_INPUT_LOG, editor);
         handles.lbl_log_desc = make_static(p,
-            L"読み・前後の本文・候補を平文で保存します（推論オフでは記録しません）。属性を確認できた通常の欄だけを記録します。",
+            L"読み・前後の本文・候補を平文で保存します（推論オフでは記録しません）。「入力・キー操作」で E_FAIL を通常扱いにした欄も対象です。",
             static_role_secondary);
         handles.lbl_log_dir = make_static(p, L"入力ログの保存先（作成済みのローカルフォルダー）(&F)");
         make_edit(p, IDC_LOG_DIRECTORY);
@@ -1810,6 +1818,16 @@ int layout_page(Editor& editor, SettingsCategory cat, int width) {
         y += h_romaji_desc;
         end_card();
 
+        begin_card(L"入力属性とプライバシー");
+        move(handles.lbl_scope, inner_x, y, inner_w, lbl_h);
+        y += lbl_h + s(4);
+        move_item(p, IDC_INPUT_SCOPE_POLICY, inner_x, y, inner_w, s(128));
+        y += ctrl_h + gap;
+        const int h_scope_desc = sub_h(handles.lbl_scope_desc, inner_w, s(32));
+        move(handles.lbl_scope_desc, inner_x, y, inner_w, h_scope_desc);
+        y += h_scope_desc;
+        end_card();
+
         begin_card(L"IME のオン／オフとアプリ別除外");
         move_item(p, IDC_STARTUP_IME_OFF, inner_x, y, inner_w, chk_h);
         y += chk_h + s(4);
@@ -1863,14 +1881,6 @@ int layout_page(Editor& editor, SettingsCategory cat, int width) {
         const int h_zenz_note = sub_h(handles.lbl_zenz_note, inner_w, s(18));
         move(handles.lbl_zenz_note, inner_x, y, inner_w, h_zenz_note);
         y += h_zenz_note;
-        end_card();
-
-        begin_card(L"周辺本文（文脈）とプライバシー");
-        move_item(p, IDC_ALLOW_UNKNOWN_CONTEXT, inner_x, y, inner_w, chk_h);
-        y += chk_h + s(6);
-        const int h_ctx_desc = sub_h(handles.lbl_context_desc, inner_w, s(32));
-        move(handles.lbl_context_desc, inner_x, y, inner_w, h_ctx_desc);
-        y += h_ctx_desc;
         end_card();
 
         // Collapsible advanced parameters card
@@ -2665,7 +2675,7 @@ bool is_setting_control_id(int id) noexcept {
     case IDC_RERANK:
     case IDC_RERANK_LEARN:
     case IDC_LEARN_GENERATED:
-    case IDC_ALLOW_UNKNOWN_CONTEXT:
+    case IDC_INPUT_SCOPE_POLICY:
     case IDC_THREADS:
     case IDC_TIMEOUT:
     case IDC_IDLE_SECONDS:

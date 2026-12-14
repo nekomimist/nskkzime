@@ -49,6 +49,7 @@ nskkzime_config.exe --check
 | `show-input-mode` | off | `on` でモード切替時・入力欄のフォーカス取得時と単語登録欄に入力モードを表示 |
 | `input-mode-duration-ms` | 3000 | キャレット付近の入力モード表示時間（1〜60000ms）。登録欄の表示は登録中維持する |
 | `off-key-exclude` | なし | IMEオフ中のC-j・C-qをアプリへ渡すexe名。複数行可（最大32）、大文字小文字を区別しない完全一致 |
+| `input-scope-policy` | standard | 入力属性を取得できないときの動作（`standard`、`context`、`allow-e-fail`） |
 | `inference` | off | `zenz` で推論を有効化 |
 | `zenz-model` | なし | GGUFモデルの絶対パス |
 | `zenz-server` | なし | 開発用。省略時はIMEと同じ版のサーバー |
@@ -64,7 +65,6 @@ nskkzime_config.exe --check
 | `zenz-promote-threshold` | 1.0 | 先頭へ移すのに必要なスコア差 |
 | `zenz-max-score-gap` | 8.0 | 生成候補を残す最大のスコア差 |
 | `zenz-learn-fallback` | off | 短い（9文字以下）追加生成語の学習 |
-| `zenz-unknown-context` | off | 入力属性を提供しないアプリでも前後の本文をzenzに渡す |
 | `input-log` / `input-log-directory` | off | 診断用の入力ログ（下記） |
 | `tsf-log` / `tsf-log-directory` | off | 本文・打鍵内容を含まないTSF診断ログ（下記） |
 
@@ -211,10 +211,28 @@ Enterで英字のまま確定する。確定・取り消しの後は開始前の
 パスワード・private・PINの欄では学習・登録・削除をしない。
 これらの欄で単語登録を始めると、保護された入力欄であることを通知する。パスワード・PINでは候補一覧も表示しない。
 通知はフォーカスを取らず、次の入力やフォーカス移動で閉じる。
-変換範囲の入力属性が混在する場合や、取得に失敗した場合も学習・登録・推論を止める。
 
 Windows検索とStoreでも他のアプリで学習した語を使える。変換時に、その読みの学習候補だけを補助プロセスから受け取る。
 管理者として実行したアプリでは、補助プロセスが用意した読み取り専用辞書で変換する。学習・推論・入力ログは無効になる。
+
+### 入力属性とプライバシー
+
+「入力・キー操作」で、入力属性を取得できないときの動作を選ぶ。zenzを使わない場合も設定できる。
+
+| 設定値 | 入力属性に対応しない欄 | WordやOutlookなどで `GetValue` が `E_FAIL` を返す欄 |
+|---|---|---|
+| `standard`（既定） | 学習・登録は可能。zenzに周辺本文を渡さない | 候補一覧を非表示にし、学習・登録・削除・推論を止める |
+| `context` | 前後各40文字までをこのPCのzenzに渡せる | `standard` と同じ |
+| `allow-e-fail` | `context` と同じ | 通常の入力欄として扱う |
+
+`allow-e-fail` はすべてのアプリに適用する。保護が必要な欄でも、このエラーが出ると通常扱いになる。
+学習・推論・入力ログは、それぞれの設定がオンのときに動作する。
+パスワード・private・PINと確認できた欄の保護はどの設定でも変わらない。
+`GetValue` が `S_FALSE` を返す場合や、それ以外の取得エラーでも制限を続ける。
+
+CLIでは `nskkzime_config.exe --set-input-scope-policy allow-e-fail` のように指定する。
+旧設定の `zenz-unknown-context=on` は `context`、`off` は `standard` として読み込む。
+旧コマンド `--set-zenz-unknown-context` も同じ対応で設定を切り替える。新旧のキーは併記できない。
 
 ## 候補一覧
 
@@ -344,7 +362,8 @@ nskkzime_user_dictionary.exe --import 'C:\辞書\my-skk-jisyo'
 
 変換の調査用に、設定画面の「診断・ログ」か `--enable-input-log <フォルダー>` で有効にできる。
 推論の読み・前後各40文字の本文・候補・スコアを、指定したローカルフォルダーへ平文のJSON Linesで保存する。
-入力属性が確認できた通常の欄だけを記録し、1ファイル1 MiB・64ファイルで停止する。古いログは自動削除しない。
+通常の欄と、`allow-e-fail` で通常扱いにした欄を記録する。属性非対応の欄は記録しない。
+1ファイル1 MiB・64ファイルで停止する。古いログは自動削除しない。
 
 ## TSF診断ログ
 
@@ -380,7 +399,7 @@ COMの同一性を保証する番号ではなく、保持数の上限やポイ�
 `call` / `parent_call` / `depth` / `phase` で同じログ内の処理の入れ子を、`request` で非同期の編集要求と実行を対応付ける。
 `result_known=false` の `hr` は結果がまだない記録で、成否の判定には使わない。
 `state_source=request` は要求時点の状態。実行時に状態を更新できた記録は `current` になる。
-API診断は元の呼び出しの結果を記録し、ログのために本文や選択位置を再取得しない。
+通常のAPI診断は元の呼び出しの結果を記録し、ログのために本文や選択位置を再取得しない。
 
 `document_focus` のpoint記録の `detail` / `detail2` は新旧documentの番号。
 `document_top` は `hr` がGetTopの結果、`detail` が未解決のtop、`detail2` がdocumentの番号。
@@ -389,6 +408,38 @@ API診断は元の呼び出しの結果を記録し、ログのために本文�
 復帰やキー処理が非同期判断より先に来なければ未確定入力を終了する。別の入力先への移動や明確な離脱では即時に状態を破棄する。
 `focus_deferred` は `detail` に予約番号を記録する。`detail2` の値は0（予約）、1（終了判断）、2（予約失敗）、3（無効な予約の破棄）。
 `focus_cancelled` は取り消しの理由を記録する。
+
+### 入力属性の調査
+
+学習を省略した原因は `input_scope` の記録で調べる。
+`purpose` は用途、`timing` は判定の時点、`range_kind` は調べた範囲を示す。
+学習時は `learning` の確定前（`before_commit`）と確定後（`after_commit`）を同じ `request` 内で比べる。
+確定前に学習を止めた場合は、確定後に再確認しない。
+
+最後の処理は `step`、その結果は `hr`、入力属性の判定は `permission` で確認する。
+各APIの戻り値は、呼び出していなければ `null` になる。
+`variant_type` は取得した値の型、`scope_count` は属性の総数、`scopes` は先頭8件までの属性番号を示す。
+例えば `GetValue` が `S_FALSE` を返すと、属性の未設定と混在を区別できないため `unavailable` になる。
+`allow-e-fail` による許可は `get_value_hr=0x80004005`、`permission=allowed` で確認できる。
+
+範囲ごとの差を調べる場合は、TSF診断ログを有効にし、対象アプリを終了する。
+環境変数 `NSKKZIME_SCOPE_PROBE` を `1` にしたプロセスからアプリを起動する。
+`probes_enabled=true` のとき、辞書更新の判定で変換範囲の属性を取得できなければ、次の範囲も調べる。
+
+- 現在の選択範囲（`selection`）と変換範囲の先頭・末尾（`start`・`end`）
+- `EnumRanges` で列挙した区間（`segment`）。8区間で調査を止めると `step=limit` を記録する。
+
+追加調査では本文を読まない。調査結果は学習や候補表示の判定に使わない。
+調査後はTSF診断ログをオフにし、環境変数を設定していないプロセスからアプリを起動し直す。
+
+ソースツリーではPowerShell 7で記録を集計できる。
+Outlookの件名と本文などを区別するには、入力欄ごとに操作の開始・終了時刻を控える。
+`-From` で開始時刻を含め、`-Until` で終了時刻より前に絞る。`-Detail` で個々の記録を時刻順に表示する。
+
+```powershell
+.\scripts\summarize-input-scope.ps1 'C:\temp\nskkzime-tsf' -App WINWORD.EXE,OUTLOOK.EXE |
+    Format-Table App,Purpose,Timing,Range,Step,HR,Scopes,Permission,Count
+```
 
 ## DDSKKとの違い
 

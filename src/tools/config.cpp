@@ -44,7 +44,8 @@ void help() {
         "  --set-zenz-rerank on|off  Promote the best dictionary candidate when confident\n"
         "  --set-zenz-rerank-learn on|off Learn raw-score gaps from choices against reranking\n"
         "  --set-zenz-learning on|off Learn short fallback generations after successful commit\n"
-        "  --set-zenz-unknown-context on|off  Allow local context use when input scope is unknown\n"
+        "  --set-input-scope-policy standard|context|allow-e-fail  Treat GetValue E_FAIL as normal only with allow-e-fail\n"
+        "  --set-zenz-unknown-context on|off  Legacy alias for context or standard\n"
         "  --enable-input-log DIR    Save readings, surrounding text and candidates for diagnosis\n"
         "  --disable-input-log       Stop logging after restarting the target applications\n"
         "  --enable-tsf-log DIR      Save TSF lifecycle/API diagnostics without text or keys\n"
@@ -60,7 +61,7 @@ enum class Action {
     Show, Check, SetDictionaries, DisableDictionaries, SetLearning, SetStartupImeOff,
     SetInputMethod, SetAzikKeyboard, SetAzikInitialShift, SetAzikKanaKey, SetRomaji, ResetRomaji, SetCandidateShowAfter,
     SetCandidateKeys, SetOffKeyExclusions, SetZenz, DisableInference, SetZenzMinLength,
-    SetZenzRerank, SetZenzRerankLearn, SetZenzLearning, SetZenzUnknownContext,
+    SetZenzRerank, SetZenzRerankLearn, SetZenzLearning, SetZenzUnknownContext, SetInputScopePolicy,
     EnableInputLog, DisableInputLog, EnableTsfLog, DisableTsfLog
 };
 bool parse_toggle(std::wstring_view value, const char* error) {
@@ -127,12 +128,25 @@ void update_zenz(ZenzSettings& settings, Action action, Arguments args) {
         break;
     case Action::DisableInputLog: settings.log_input = false; break;
     case Action::SetZenzMinLength: settings.policy.long_min_length = parse_min_length(args[0]); break;
-    case Action::SetZenzUnknownContext: settings.allow_unknown_context = parse_toggle(args[0], toggle_error); break;
     case Action::SetZenzRerankLearn: settings.policy.rerank_learn = parse_toggle(args[0], toggle_error); break;
     case Action::SetZenzRerank: settings.policy.rerank = parse_toggle(args[0], toggle_error); break;
     case Action::SetZenzLearning: settings.policy.learn_fallback = parse_toggle(args[0], toggle_error); break;
     default: throw std::logic_error("unexpected inference command");
     }
+}
+int set_input_scope_policy(const std::filesystem::path& file, Action action, Arguments args) {
+    auto document = open_settings_document(file);
+    auto& policy = document.settings.input_scope_policy;
+    if (action == Action::SetZenzUnknownContext) {
+        policy = parse_toggle(args[0], "zenz-unknown-context must equal on or off")
+            ? InputScopePolicy::Context : InputScopePolicy::Standard;
+    } else {
+        policy = parse_input_scope_policy(utf8_message(args[0]));
+    }
+    save_settings_document(document, document.settings);
+    show(input_scope_policy_status(document.settings.input_scope_policy));
+    show(L"保存しました。利用するアプリを起動し直すと反映されます。");
+    return 0;
 }
 int set_zenz(const std::filesystem::path& file, Action action, Arguments args) {
     auto document = open_settings_document(file);
@@ -223,6 +237,7 @@ void show_settings(const std::filesystem::path& file, bool missing_is_demo) {
     show(settings.learning ? L"学習: on" : L"学習: off");
     show(settings.startup_ime_off ? L"アプリ起動時にIMEをオフ: on" : L"アプリ起動時にIMEをオフ: off");
     show(input_profile_status(settings));
+    show(input_scope_policy_status(settings.input_scope_policy));
     show(candidate_settings_status(settings.candidates));
     show(ui_settings_status(settings.ui));
     show(settings.romaji_rules.empty() ? L"ローマ字: 内蔵ルール" : L"ローマ字: " + settings.romaji_rules.native());
@@ -234,6 +249,7 @@ void show_settings(const std::filesystem::path& file, bool missing_is_demo) {
     if (!number) show(settings.zenz.enabled ? L"辞書は未設定です。zenzによる変換を利用します。" : L"辞書は無効です（かな入力のみ）。");
 }
 void check_inference(const AppSettings& settings) {
+    show(input_scope_policy_status(settings.input_scope_policy));
     show(zenz_settings_status(settings.zenz));
     validate_zenz_settings(settings.zenz, true);
     show(tsf_log_settings_status(settings.tsf_log));
@@ -278,7 +294,8 @@ const CommandSpec commands[] = {
     {L"--set-zenz-rerank", Action::SetZenzRerank, 1, 1, set_zenz},
     {L"--set-zenz-rerank-learn", Action::SetZenzRerankLearn, 1, 1, set_zenz},
     {L"--set-zenz-learning", Action::SetZenzLearning, 1, 1, set_zenz},
-    {L"--set-zenz-unknown-context", Action::SetZenzUnknownContext, 1, 1, set_zenz},
+    {L"--set-input-scope-policy", Action::SetInputScopePolicy, 1, 1, set_input_scope_policy},
+    {L"--set-zenz-unknown-context", Action::SetZenzUnknownContext, 1, 1, set_input_scope_policy},
     {L"--enable-input-log", Action::EnableInputLog, 1, 1, set_zenz},
     {L"--disable-input-log", Action::DisableInputLog, 0, 0, set_zenz},
     {L"--enable-tsf-log", Action::EnableTsfLog, 1, 1, set_tsf_log},

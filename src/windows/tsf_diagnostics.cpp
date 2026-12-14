@@ -18,7 +18,7 @@ const char* name(TsfEvent value) {
         "edit_request", "edit_callback", "range_check", "selection_check", "composition_check", "start_composition",
         "end_composition", "set_text", "insert_text", "set_selection", "shift_range", "advise_edit_sink",
         "finish_composition", "detach_composition", "engine_reset", "state_accepted", "mode_change", "key_result",
-        "candidate_select", "inference_result", "document_top", "focus_resolved", "focus_deferred", "focus_cancelled"};
+        "candidate_select", "inference_result", "document_top", "focus_resolved", "focus_deferred", "focus_cancelled", "input_scope"};
     return names[static_cast<unsigned>(value)];
 }
 const char* name(TsfReason value) {
@@ -29,6 +29,46 @@ const char* name(TsfReason value) {
         "start_rejected", "text_write_failed", "selection_write_failed", "range_shift_failed", "commit", "edit_rejected", "inactive",
         "focus_unavailable", "focus_restored", "focus_validated"};
     return names[static_cast<unsigned>(value)];
+}
+std::string hex_status(HRESULT value) {
+    char status[12]{};
+    sprintf_s(status, "0x%08lX", static_cast<unsigned long>(value));
+    return status;
+}
+void add_scope_fields(nlohmann::json& row, const ScopeTrace& scope) {
+    constexpr const char* purposes[]{"general", "candidates", "learning", "registration", "forget", "lookup",
+                                     "inference", "preview", "input_log"};
+    constexpr const char* timings[]{"check", "before_commit", "after_commit"};
+    constexpr const char* ranges[]{"composition", "before", "after", "selection", "start", "end", "enumeration", "segment"};
+    constexpr const char* steps[]{"missing_range", "get_range", "clone", "get_selection", "collapse", "enum_ranges",
+                                  "next", "limit", "get_app_property", "get_value", "query_interface", "get_input_scopes"};
+    constexpr const char* permissions[]{"allowed", "private", "masked", "unsupported", "unavailable"};
+    const auto hr = [](std::optional<HRESULT> value) -> nlohmann::json {
+        if (value) return hex_status(*value);
+        return nullptr;
+    };
+    row["purpose"] = purposes[static_cast<unsigned>(scope.check.purpose)];
+    row["timing"] = timings[static_cast<unsigned>(scope.check.timing)];
+    row["range_kind"] = ranges[static_cast<unsigned>(scope.check.range)];
+    row["step"] = steps[static_cast<unsigned>(scope.step)];
+    row["permission"] = nullptr;
+    if (scope.permission) row["permission"] = permissions[static_cast<unsigned>(*scope.permission)];
+    row["get_app_property_hr"] = hr(scope.property);
+    row["get_value_hr"] = hr(scope.value);
+    row["query_interface_hr"] = hr(scope.query);
+    row["get_input_scopes_hr"] = hr(scope.scopes);
+    if (!scope.variant) row["variant_type"] = nullptr;
+    else if (*scope.variant == VT_EMPTY) row["variant_type"] = "VT_EMPTY";
+    else if (*scope.variant == VT_UNKNOWN) row["variant_type"] = "VT_UNKNOWN";
+    else row["variant_type"] = *scope.variant;
+    row["scope_count"] = nullptr;
+    row["scopes"] = nullptr;
+    if (scope.count) row["scope_count"] = *scope.count;
+    if (scope.captured || scope.count == 0) {
+        auto& ids = row["scopes"] = nlohmann::json::array();
+        for (unsigned i = 0; i < scope.captured; ++i) ids.push_back(scope.ids[i]);
+    }
+    if (scope.segment) row["segment"] = scope.segment;
 }
 }
 struct TsfDiagnosticLog::State {
@@ -43,6 +83,7 @@ struct TsfDiagnosticLog::State {
     std::filesystem::path directory;
     DWORD pid = GetCurrentProcessId(), tid = GetCurrentThreadId();
     std::string app;
+    bool scope_probes = false;
     struct Work { std::shared_ptr<State> state; HMODULE module; };
     static void CALLBACK run(PTP_CALLBACK_INSTANCE instance, void* raw) noexcept {
         std::unique_ptr<Work> work(static_cast<Work*>(raw));
@@ -67,20 +108,23 @@ struct TsfDiagnosticLog::State {
                 event = state.queue[begin % queue_limit];
                 state.begin.store(begin + 1, std::memory_order_release);
                 SYSTEMTIME utc{}; FileTimeToSystemTime(&event.utc, &utc);
-                char timestamp[32]{}, status[12]{};
+                char timestamp[32]{};
                 sprintf_s(timestamp, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", utc.wYear, utc.wMonth, utc.wDay,
                           utc.wHour, utc.wMinute, utc.wSecond, utc.wMilliseconds);
-                sprintf_s(status, "0x%08lX", static_cast<unsigned long>(event.status));
                 const auto& snapshot = event.state;
-                const nlohmann::json record{{"format", "nskkzime-tsf-diagnostics"}, {"version", 1}, {"utc", timestamp},
+                nlohmann::json record{{"format", "nskkzime-tsf-diagnostics"}, {"version", 1}, {"utc", timestamp},
                     {"ticks_ms", event.ticks}, {"pid", state.pid}, {"tid", state.tid}, {"app", state.app},
                     {"seq", event.sequence}, {"dropped", state.dropped.load()}, {"call", event.call}, {"parent_call", event.parent_call},
                     {"request", event.request}, {"depth", event.depth}, {"phase", event.phase == 1 ? "enter" : event.phase == 2 ? "exit" : "point"},
-                    {"event", name(event.event)}, {"reason", name(event.reason)}, {"hr", status}, {"result_known", event.result_known}, {"detail", event.detail}, {"detail2", event.detail2},
+                    {"event", name(event.event)}, {"reason", name(event.reason)}, {"hr", hex_status(event.status)}, {"result_known", event.result_known}, {"detail", event.detail}, {"detail2", event.detail2},
                     {"context", snapshot.context}, {"origin", snapshot.origin}, {"owner_context", snapshot.owner_context}, {"composition", snapshot.composition},
                     {"session", snapshot.session}, {"revision", snapshot.revision}, {"stage", snapshot.stage}, {"mode", snapshot.mode},
                     {"pending_length", snapshot.pending}, {"reading_length", snapshot.reading}, {"okuri_length", snapshot.okuri}, {"expected_length", snapshot.expected},
                     {"state_source", snapshot.request_state ? "request" : "current"}};
+                if (event.event == TsfEvent::InputScopeCheck) {
+                    record["probes_enabled"] = state.scope_probes;
+                    add_scope_fields(record, event.scope);
+                }
                 switch (file.append(record.dump() + '\n')) {
                 case DiagnosticFileStatus::Written: state.status = TsfLogStatus::Written; break;
                 case DiagnosticFileStatus::Full: state.status = TsfLogStatus::Full; return;
@@ -98,6 +142,8 @@ std::shared_ptr<TsfDiagnosticLog> TsfDiagnosticLog::create(const AppSettings::Ts
         auto log = std::shared_ptr<TsfDiagnosticLog>(new TsfDiagnosticLog(state)); latest = log;
         if (app_container) { state->status = TsfLogStatus::Unsupported; return log; }
         if (!state->wake.valid()) { state->status = TsfLogStatus::Unavailable; return log; }
+        wchar_t probe[2]{};
+        state->scope_probes = GetEnvironmentVariableW(L"NSKKZIME_SCOPE_PROBE", probe, ARRAYSIZE(probe)) == 1 && probe[0] == L'1';
         wchar_t path[32768]{}; const auto length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
         if (length && length < ARRAYSIZE(path)) state->app = utf8_message(std::filesystem::path(path).filename().native());
         auto work = std::make_unique<State::Work>(); work->state = state;
@@ -116,6 +162,10 @@ TsfDiagnosticLog::~TsfDiagnosticLog() {
 }
 TsfLogStatus TsfDiagnosticLog::status() const noexcept { return state_->status.load(); }
 std::uint64_t TsfDiagnosticLog::dropped() const noexcept { return state_->dropped.load(); }
+bool TsfDiagnosticLog::scope_probes_enabled() const noexcept {
+    const auto state = status();
+    return state_->scope_probes && (state == TsfLogStatus::Ready || state == TsfLogStatus::Written);
+}
 void TsfDiagnosticLog::record(TsfTraceRecord event) noexcept {
     event.sequence = ++sequence_;
     event.ticks = GetTickCount64(); GetSystemTimeAsFileTime(&event.utc);
@@ -155,6 +205,16 @@ void trace_tsf(TsfEvent event, TsfReason reason, HRESULT status, std::int64_t de
     active->log->record(record);
 }
 void update_tsf_trace(TsfTraceState snapshot) noexcept { if (active) active->record.state = snapshot; }
+void trace_input_scope(const ScopeTrace& scope, std::optional<HRESULT> status) noexcept {
+    if (!active) return;
+    auto record = active->record;
+    record.event = TsfEvent::InputScopeCheck;
+    record.phase = 0;
+    record.scope = scope;
+    record.result_known = status.has_value();
+    record.status = status.value_or(S_OK);
+    active->log->record(record);
+}
 void update_tsf_trace_context(const void* context, const void* composition, std::uint64_t session) noexcept {
     if (!active) return;
     active->record.state.context = active->log->identity(context);

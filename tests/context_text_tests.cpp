@@ -22,7 +22,9 @@ struct Field {
         context.Attach(new test_host::Context); context->doc->text = std::move(text);
         target.Attach(new test_host::Range(context->doc, start, end));
     }
-    SurroundingText capture(bool allow_unknown = false) { return surrounding_text(context.Get(), target.Get(), 1, allow_unknown); }
+    SurroundingText capture(InputScopePolicy policy = InputScopePolicy::Standard) {
+        return surrounding_text(context.Get(), target.Get(), 1, policy);
+    }
 };
 void capture_tests() {
     {
@@ -50,9 +52,30 @@ void capture_tests() {
         const auto expected = scope == IS_PRIVATE ? InputPermission::Private : InputPermission::Masked;
         check(v.permission == expected && !v.available && !f.context->doc->reads, "protected scope read text");
     }
+    {
+        Field f(L"前語後", 1, 2); f.context->scope_value_status = E_FAIL;
+        const auto v = f.capture(InputScopePolicy::AllowEFail);
+        check(v.permission == InputPermission::Allowed && v.available && !v.contains_unknown_scope &&
+              v.before == U"前" && v.after == U"後", "opted-in GetValue E_FAIL did not provide ordinary context");
+        f.context->doc->reads = 0;
+        for (const auto status : {S_FALSE, E_INVALIDARG, TF_E_NOLOCK, E_NOTIMPL}) {
+            f.context->scope_value_status = status;
+            check(f.capture(InputScopePolicy::AllowEFail).permission == InputPermission::Unavailable &&
+                  !f.context->doc->reads, "allowed a different GetValue failure");
+        }
+        f.context->app_property_status = E_FAIL;
+        check(f.capture(InputScopePolicy::AllowEFail).permission == InputPermission::Unavailable &&
+              !f.context->doc->reads, "GetAppProperty E_FAIL treated as GetValue E_FAIL");
+        f.context->app_property_status = S_OK; f.context->unknown_scope = true;
+        const auto local = f.capture(InputScopePolicy::AllowEFail);
+        check(local.available && local.contains_unknown_scope, "unsupported scope lost its local-only context");
+        f.context->doc->reads = 0;
+        check(!surrounding_text(f.context.Get(), f.target.Get(), 1, InputScopePolicy::AllowEFail, ScopePurpose::InputLog).available &&
+              !f.context->doc->reads, "unsupported attribute accepted for input logging");
+    }
     for (const auto hr : {S_FALSE, E_FAIL}) {
         Field f(L"前語後", 1, 2); f.context->scope_value_status = hr; const auto v = f.capture();
-        check(v.permission == InputPermission::Unavailable && !v.available && !f.capture(true).available &&
+        check(v.permission == InputPermission::Unavailable && !v.available && !f.capture(InputScopePolicy::Context).available &&
             !f.context->doc->reads, "failed or mixed scope allowed context access");
     }
     {
@@ -64,15 +87,15 @@ void capture_tests() {
         const auto value = f.capture();
         check(value.permission == InputPermission::Unsupported && !value.available && !f.context->doc->reads,
               "empty input scope must permit conversion without reading context");
-        const auto opted_in = f.capture(true);
+        const auto opted_in = f.capture(InputScopePolicy::Context);
         check(opted_in.available && opted_in.contains_unknown_scope && opted_in.before == U"前" && opted_in.after == U"後",
               "empty input scope lost its unknown-context opt-in");
     }
     {
         Field f(L"前語後", 1, 2); f.context->app_property_status = S_FALSE;
-        check(f.capture(true).permission == InputPermission::Unsupported, "unsupported app property misclassified");
+        check(f.capture(InputScopePolicy::Context).permission == InputPermission::Unsupported, "unsupported app property misclassified");
         f.context->app_property_status = E_FAIL; f.context->doc->reads = 0;
-        const auto value = f.capture(true);
+        const auto value = f.capture(InputScopePolicy::Context);
         check(value.permission == InputPermission::Unavailable && !value.available && !f.context->doc->reads,
             "property error allowed context access");
     }
@@ -99,11 +122,11 @@ void capture_tests() {
         check(!v.available && v.before.empty() && v.after.empty(), "invalid text exposed partial context");
     }
     check(surrounding_text(nullptr, nullptr, 0).permission == InputPermission::Unavailable, "missing target");
-    check(!surrounding_text(nullptr,nullptr,0,true).available,"opt-in accepted a missing target");
+    check(!surrounding_text(nullptr,nullptr,0,InputScopePolicy::AllowEFail).available,"opt-in accepted a missing target");
     {
         Field f(L"前😀対象後🍣",3,5);
         f.context->unknown_scope=true;
-        const auto value=f.capture(true);
+        const auto value=f.capture(InputScopePolicy::Context);
         check(value.available&&value.permission==InputPermission::Unsupported&&value.contains_unknown_scope&&
               value.before==U"前😀"&&value.after==U"後🍣","opt-in failed to preserve actual scope or exclude the target");
         f.context->doc->reads=0;
@@ -117,7 +140,9 @@ void capture_tests() {
                 if (target_unknown && r->start==1 && r->end==2) return E_FAIL;
                 value=scope;return S_OK;
             };
-            check(!f.capture(true).available&&!f.context->doc->reads,"context opt-in read an explicitly protected range");
+            check(!f.capture(InputScopePolicy::Context).available&&!f.context->doc->reads,"context opt-in read an explicitly protected range");
+            check(!f.capture(InputScopePolicy::AllowEFail).available && !f.context->doc->reads,
+                  "E_FAIL opt-in read a protected range");
         }
     }
     for (const bool before : {false,true}) {
@@ -127,16 +152,16 @@ void capture_tests() {
             return (before ? r->start==0 : r->end==3) ? S_FALSE : S_OK;
         };
         check(!f.capture().available&&!f.context->doc->reads,"unknown adjacent scope read without opt-in");
-        const auto value=f.capture(true);
+        const auto value=f.capture(InputScopePolicy::Context);
         check(!value.available&&value.permission==InputPermission::Allowed&&!f.context->doc->reads,
               "mixed adjacent scope exposed context with opt-in");
     }
     {
         Field f(std::wstring(90,L'前')+L"語"+std::wstring(90,L'後'),90,91);f.context->unknown_scope=true;
-        const auto value=f.capture(true);
+        const auto value=f.capture(InputScopePolicy::Context);
         check(value.before.size()==40&&value.after.size()==40,"unknown context exceeded bounds");
         f.context->doc->reject_read=true;
-        const auto rejected=f.capture(true);
+        const auto rejected=f.capture(InputScopePolicy::Context);
         check(!rejected.available&&rejected.before.empty()&&rejected.after.empty(),"opt-in bypassed text validation");
     }
 }

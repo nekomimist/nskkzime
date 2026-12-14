@@ -187,7 +187,7 @@ int wmain(int argc,wchar_t** argv) {
             const std::lock_guard lock(mutex);const auto& request=requests.back();
             check(request.reading==U"みかん"&&request.left.empty()&&request.right.empty(),"unknown field exposed context instead of reading only");
         }
-        settings.zenz.allow_unknown_context=true;save_settings(config,settings);
+        settings.input_scope_policy=InputScopePolicy::Context;save_settings(config,settings);
         for (const auto status : {S_FALSE, E_FAIL}) {
             Session s; const auto before = count.load(); s.context->scope_value_status = status;
             s.start("Mikan"); s.wait();
@@ -215,7 +215,7 @@ int wmain(int argc,wchar_t** argv) {
             check(count==before,"unknown-context opt-in sent a protected reading");
         }
         check(log_files().size()==1,"context permission enabled input logging");
-        settings.zenz.allow_unknown_context=false;save_settings(config,settings);
+        settings.input_scope_policy=InputScopePolicy::Standard;save_settings(config,settings);
         {Session s;s.context->unknown_scope=true;s.start();s.complete();
          const std::lock_guard lock(mutex);check(requests.back().left.empty()&&requests.back().right.empty(),"new activation ignored context opt-out");}
         {Session s(L"途中保護"); s.start(); s.context->input_scope = IS_PRIVATE; s.context->notify(); s.wait();}
@@ -241,15 +241,36 @@ int wmain(int argc,wchar_t** argv) {
          const auto until = GetTickCount64() + 2000;
          while (log_files().size() == 1 && GetTickCount64() < until) s.wait(10);
          check(log_files().size() == 2, "validated synchronous score was not logged");}
+        settings.input_scope_policy = InputScopePolicy::AllowEFail;
+        for (const bool synchronous : {true, false}) {
+            settings.zenz.policy.rerank_wait_ms = synchronous ? 400 : 0;
+            save_settings(config, settings);
+            const auto logs = log_files().size();
+            Session s(L"互換"); s.context->scope_value_status = E_FAIL;
+            s.type("Kaitou"); s.key(VK_SPACE);
+            if (!synchronous) s.complete();
+            check(s.context->doc->text == L"互換解答後", "E_FAIL opt-in blocked scoring");
+            const auto until = GetTickCount64() + 2000;
+            while (log_files().size() == logs && GetTickCount64() < until) s.wait(10);
+            check(log_files().size() == logs + 1, "E_FAIL opt-in blocked configured input logging");
+            const std::lock_guard lock(mutex);
+            check(requests.back().left == U"互換" && requests.back().right == U"後", "E_FAIL opt-in lost context");
+        }
+        {Session s; s.context->scope_value_status = S_FALSE; const auto before = count.load();
+         s.start("Mikan"); s.wait(); check(count == before, "E_FAIL opt-in allowed mixed scopes");}
+        {Session s; s.context->scope_value_status = E_FAIL; s.start(); s.queued();
+         s.context->scope_value_status = S_OK; s.context->input_scope = IS_PRIVATE; s.context->notify(); s.context->pump();
+         check(s.context->doc->text == L"前回答後", "E_FAIL opt-in ignored a later private scope");}
+        settings.input_scope_policy = InputScopePolicy::Standard;
         settings.zenz.policy.rerank_wait_ms = 0;
         settings.zenz.log_input = false; save_settings(config, settings);
         {Session s(L"無効化後"); s.start(); s.complete(); s.wait(50);}
-        check(log_files().size() == 2, "new activation ignored input log opt-out");
+        check(log_files().size() == 4, "new activation ignored input log opt-out or a protected field was logged");
         // Successful commit learns a short fallback only when explicitly enabled.
         settings.learning=true;settings.zenz.policy.learn_fallback=true;save_settings(config,settings);
         {Session s;s.start("Mikan");s.complete();check(s.context->doc->text==L"前蜜柑後","short fallback missing");s.key(VK_RETURN);
          const auto until=GetTickCount64()+4000;bool learned=false;do {s.wait(30);try {learned=!read_user_dictionary(user).lookup({U"みかん"}).empty();} catch(...) {} }while(!learned&&GetTickCount64()<until);check(learned,"short fallback did not persist");}
-        // Hosts without an input scope (Office etc.) are not protected fields; they learn too.
+        // Explicitly unsupported scopes allow learning without the E_FAIL opt-in.
         {Session s;s.context->unknown_scope=true;s.start("Ringo");s.complete();check(s.context->doc->text==L"前有難うございます後","unknown-scope fallback missing");s.key(VK_RETURN);
          const auto until=GetTickCount64()+4000;bool learned=false;do {s.wait(30);try {learned=!read_user_dictionary(user).lookup({U"りんご"}).empty();} catch(...) {} }while(!learned&&GetTickCount64()<until);check(learned,"unknown-scope field did not persist a short fallback");}
         {Session s;s.start("Arigatougozaimasu");s.complete();s.key(VK_RETURN);s.wait(250);check(read_user_dictionary(user).lookup({U"ありがとうございます"}).empty(),"long generation polluted dictionary");}
