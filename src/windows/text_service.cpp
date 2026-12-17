@@ -72,11 +72,10 @@ std::optional<Key> translate_key(WPARAM code, LPARAM parameter) {
 
 std::optional<Mode> mode_key(WPARAM code, Mode current) {
     if (GetKeyState(VK_MENU) & 0x8000 || GetKeyState(VK_LWIN) & 0x8000 || GetKeyState(VK_RWIN) & 0x8000 || GetKeyState(VK_SHIFT) & 0x8000) return {};
-    const bool control = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    if ((code == VK_SPACE && control) || (code == VK_KANJI && !control))
-        return current == Mode::Latin ? Mode::Hiragana : Mode::Latin;
-    if (!control && code == VK_IME_ON) return Mode::Hiragana;
-    if (!control && code == VK_IME_OFF) return Mode::Latin;
+    if (GetKeyState(VK_CONTROL) & 0x8000) return {};
+    if (code == VK_KANJI) return current == Mode::Latin ? Mode::Hiragana : Mode::Latin;
+    if (code == VK_IME_ON) return Mode::Hiragana;
+    if (code == VK_IME_OFF) return Mode::Latin;
     return {};
 }
 
@@ -208,10 +207,9 @@ public:
                 input_mode_->connect(manager_.Get(), client_, mode_actions_, engine_.mode(), ui_settings_.font);
                 connecting_mode_ = false;
                 apply_startup_mode();
-                for (std::size_t i = 0; i < mode_keys.size(); ++i) {
-                    constexpr wchar_t description[] = L"nskkzime オン／オフ";
-                    preserved_[i] = SUCCEEDED(keys_->PreserveKey(client_, mode_key_ids[i], &mode_keys[i], description, ARRAYSIZE(description) - 1));
-                }
+                constexpr wchar_t description[] = L"nskkzime オン／オフ";
+                kanji_preserved_ = SUCCEEDED(keys_->PreserveKey(client_, kanji_mode_key, &kanji_shortcut,
+                                                               description, ARRAYSIZE(description) - 1));
                 try {
                     if (const auto config = configuration_.broker ? std::nullopt : inference_config(configuration_)) {
                         // Report an unusable server now instead of failing each conversion.
@@ -235,10 +233,8 @@ public:
         if (tool_launcher_) { tool_launcher_->close(); tool_launcher_.reset(); }
         mode_actions_.reset();
         auto mode = std::move(input_mode_); if (mode) mode->disconnect();
-        for (std::size_t i = 0; i < mode_keys.size(); ++i) {
-            if (preserved_[i] && keys_) keys_->UnpreserveKey(mode_key_ids[i], &mode_keys[i]);
-            preserved_[i] = false;
-        }
+        if (kanji_preserved_ && keys_) keys_->UnpreserveKey(kanji_mode_key, &kanji_shortcut);
+        kanji_preserved_ = false;
         candidate_actions_.reset();
         finish_composition(TsfReason::Deactivated); underline_.close();
         inference_state_.client.reset(); clear_inference_status(this);
@@ -416,9 +412,9 @@ public:
         if (!manager_ || !editable(context)) return S_OK;
         const auto target = editing_context(context);
         if (target.Get() != context && !editable(target.Get())) return S_OK;
-        for (std::size_t i = 0; i < mode_keys.size(); ++i) if (preserved_[i] && guid == mode_key_ids[i]) {
+        if (kanji_preserved_ && guid == kanji_mode_key) {
             change_mode(engine_.outer_mode() == Mode::Latin ? Mode::Hiragana : Mode::Latin, true, target.Get());
-            *eaten = TRUE; break;
+            *eaten = TRUE;
         }
         return S_OK;
     }
@@ -1394,7 +1390,7 @@ private:
     std::shared_ptr<ModeActions> mode_actions_;
     std::array<ToolCommand, 2> tool_commands_;
     std::shared_ptr<ToolLauncher> tool_launcher_;
-    std::array<bool, 2> preserved_{};
+    bool kanji_preserved_ = false;
     std::shared_ptr<CandidateActions> candidate_actions_;
     enum class PendingPointer { None, Click, Step };
     std::uint64_t selection_request_ = 0;

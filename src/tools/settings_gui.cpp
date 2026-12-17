@@ -1536,7 +1536,7 @@ void create_pages(Editor& editor) {
 
         make_checkbox(p, L"アプリ起動時に IME をオフにする(&I)", IDC_STARTUP_IME_OFF, editor);
         handles.lbl_startup_desc = make_static(p,
-            L"起動後は半角／全角・Ctrl+Space・IME ON キーで通常どおり切り替えられます。", static_role_secondary);
+            L"起動後は半角／全角キーまたは IME ON キーで IME をオンにできます。", static_role_secondary);
 
         handles.lbl_off_desc = make_static(p, L"IME オフ中の Ctrl+J・Ctrl+Q を処理しないアプリ（最大 32 個）");
         make_listbox(p, IDC_OFF_KEY_EXCLUSIONS);

@@ -341,16 +341,19 @@ int wmain(int argc, wchar_t** argv) {
             check(s.label() == L"A", "conversion opened a closed IME");
             s.host->open->set(1); check(s.label() == L"ア", "conversion-before-open was lost");
             s.host->open->set(0);
-            check(s.key(VK_SPACE, true) && s.label() == L"あ", "toggle on");
-            check(s.key(VK_SPACE, true, false, true) && s.label() == L"あ", "repeat toggled twice");
-            check(!s.key(VK_SPACE, true, true), "modified shortcut captured");
-            BOOL eaten = FALSE; s.keys->OnPreservedKey(s.context.Get(), toggle_mode_key, &eaten);
+            check(!s.key(VK_SPACE, true) && s.label() == L"A", "Ctrl+Space captured while IME off");
+            check(s.key(VK_KANJI) && s.label() == L"あ", "toggle on");
+            check(s.key(VK_KANJI, false, false, true) && s.label() == L"あ", "repeat toggled twice");
+            check(!s.key(VK_KANJI, true), "modified shortcut captured");
+            check(!s.key(VK_SPACE, true) && s.label() == L"あ", "Ctrl+Space captured while IME on");
+            check(s.host->preserved.size() == 1 && s.host->preserved.front() == kanji_mode_key, "unexpected preserved keys");
+            BOOL eaten = FALSE; s.keys->OnPreservedKey(s.context.Get(), kanji_mode_key, &eaten);
             check(eaten && s.label() == L"A", "preserved toggle");
             check(s.key(VK_IME_ON) && s.label() == L"あ", "IME on key");
             check(s.key(VK_IME_OFF) && s.label() == L"A", "IME off key");
             s.button()->OnMenuSelect(2); check(s.label() == L"ア", "mode menu");
             s.button()->OnClick(TF_LBI_CLK_LEFT, {}, nullptr); check(s.label() == L"A", "button toggle");
-            s.context->readonly = true; check(!s.key(VK_SPACE, true), "readonly shortcut captured");
+            s.context->readonly = true; check(!s.key(VK_KANJI), "readonly shortcut captured");
             auto retained = s.button(); s.service->Deactivate();
             check(!s.host->button && !s.host->open->sink && !s.host->conversion->sink && s.host->preserved.empty(), "mode bindings leaked");
             check(retained->OnMenuSelect(1) == S_FALSE, "retired button remained live");
@@ -443,7 +446,7 @@ int wmain(int argc, wchar_t** argv) {
                 check(s.label() == L"あ", "startup policy overrode Windows ON");
                 s.button()->OnMenuSelect(3); s.button()->OnMenuSelect(2);
                 check(s.label() == L"ア", "startup policy overrode mode menu");
-                s.key(VK_SPACE, true); s.key(VK_SPACE, true);
+                s.key(VK_KANJI); s.key(VK_KANJI);
                 check(s.label() == L"あ", "startup policy overrode toggle shortcut");
             }
             settings.startup_ime_off = false; save_settings(root / L"settings.ini", settings);
@@ -479,9 +482,9 @@ int wmain(int argc, wchar_t** argv) {
             check(s.host->open->value == 1, "inner Latin closed the registration editor");
             s.host->open->set(1); check(s.host->ui != nullptr, "unchanged Windows mode canceled registration");
             if (preserved) {
-                BOOL eaten = FALSE; s.keys->OnPreservedKey(s.context.Get(), toggle_mode_key, &eaten);
+                BOOL eaten = FALSE; s.keys->OnPreservedKey(s.context.Get(), kanji_mode_key, &eaten);
                 check(eaten != FALSE, "registration toggle was not consumed");
-            } else s.key(VK_SPACE, true);
+            } else s.key(VK_KANJI);
             s.context->pump();
             check(s.context->doc->text == L"draft" && !s.host->ui && s.label() == L"A", "mode switch leaked registration draft");
         }
@@ -537,7 +540,7 @@ int wmain(int argc, wchar_t** argv) {
                 check(!s.key('J', true) && !s.key('Q', true) && !s.key('J', true) && s.label() == L"A", "excluded OFF keys captured");
                 check(s.key(VK_IME_ON) && s.key('J', true), "exclusion disabled ON-mode C-j");
                 s.type("l"); check(!s.key('A') && !s.key('J', true), "l bypassed app exclusion");
-                check(s.key(VK_SPACE, true) && s.label() == L"あ", "exclusion disabled explicit ON/OFF shortcut");
+                check(s.key(VK_KANJI) && s.label() == L"あ", "exclusion disabled explicit ON/OFF shortcut");
             }
             settings.off_key_exclusions.clear(); save_settings(root / L"settings.ini", settings);
         }

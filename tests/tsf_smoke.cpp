@@ -703,7 +703,7 @@ void selection_tests(ITfTextInputProcessorEx* service, ITfKeyEventSink* keys) {
     {
         auto context = fresh(); type(keys, context.Get(), "Kanji");
         BYTE state[256]{}; state[VK_CONTROL] = state[VK_LCONTROL] = 0x80;
-        for (const auto code : {'A', 'C', 'V', 'X', 'Z'}) {
+        for (const auto code : {'A', 'C', 'V', 'X', 'Z', ' '}) {
             SetKeyboardState(state);
             BOOL eaten = TRUE;
             succeeded(keys->OnTestKeyDown(context.Get(), code, 0, &eaten), "shortcut probe failed");
