@@ -33,6 +33,7 @@ public:
     bool apply(const ImportRequest&); // Atomic append; never evicts or reranks existing entries.
     std::vector<Candidate> lookup(const LookupKey&, std::u32string_view okuri = {}) const override;
     std::vector<Candidate> lookup_scope(const LookupKey&, std::u32string_view okuri) const;
+    std::vector<Completion> complete(std::span<const std::u32string> prefixes) const override;
     std::optional<LearningEvent> forget_target(const LookupKey&, std::u32string_view, std::u32string_view) const override;
     std::optional<RerankBoost> rerank_boost(const LookupKey&) const override;
     // Only the requested readings, their generic/exact suffixes and rerank boosts.

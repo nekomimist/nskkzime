@@ -291,7 +291,7 @@ public:
         update_tsf_trace(diagnostic_state(context));
         if (off_key_callback_needed(code)) { *eaten = TRUE; return S_OK; }
         if (mode_key(code, engine_.outer_mode())) { *eaten = TRUE; return S_OK; }
-        const auto key = service_key(code, parameter);
+        const auto key = service_key(context, code, parameter);
         if (key) {
             if (composition_state_.context && composition_state_.context.Get() != context) {
                 try { auto fresh = engine_; fresh.reset(); *eaten = fresh.would_handle(*key); }
@@ -342,16 +342,17 @@ public:
             *eaten = TRUE; if (code < eaten_keys_.size()) eaten_keys_.set(code); return S_OK;
         }
         if (composition_state_.context && composition_state_.context.Get() != context) finish_composition(TsfReason::ContextChanged);
-        const auto key = service_key(code, parameter);
+        const auto key = service_key(context, code, parameter);
         if (!key || !engine_.would_handle(*key)) return S_OK;
         setup.finish();
         try {
             const ComPtr<TextService> self(this);
             const ComPtr<ITfContext> target(context);
+            const auto preview_revision = engine_.completion() ? engine_.revision() : 0;
             bool applied = false;
             InputPhaseTiming request(InputTimingPhase::EditRequest);
             const auto hr = request_edit(context, client_, TF_ES_SYNC | TF_ES_READWRITE,
-                [self, target, origin, key, &applied](TfEditCookie cookie) {
+                [self, target, origin, key, preview_revision, &applied](TfEditCookie cookie) {
                     update_tsf_trace(self->diagnostic_state(target.Get(), origin.Get()));
                     const InputPhaseTiming callback(InputTimingPhase::EditCallback);
                     for (;;) {
@@ -378,6 +379,8 @@ public:
                             ++self->focus_generation_;
                         }
                     }
+                    if ((key->code == KeyCode::AcceptCompletion || key->code == KeyCode::NextCompletion ||
+                         key->code == KeyCode::PreviousCompletion) && self->engine_.revision() != preview_revision) return S_OK;
                     return self->apply_key(target.Get(), cookie, self->candidates_.selection_key(*key, self->engine_), applied, origin.Get());
                 });
             request.finish();
@@ -669,11 +672,19 @@ private:
     }
     bool off_mode() const noexcept { return !engine_.registering() && engine_.outer_mode() == Mode::Latin; }
     void cancel_quote() noexcept { ++quote_generation_; quote_context_.Reset(); }
-    std::optional<Key> service_key(WPARAM code, LPARAM parameter) const {
+    std::optional<Key> service_key(ITfContext* context, WPARAM code, LPARAM parameter) const {
         // Bootstrap publishes the profile and dictionaries together. Before it
         // arrives, leave text to the host rather than guessing SKK commands.
         if (configuration_.broker && !container_rules_configured_) return {};
         auto key = translate_key(code, parameter);
+        if (composition_state_.context.Get() == context && engine_.completion() && candidates_.completion_visible(engine_.revision())) {
+            if (plain_control_key(code, 'N')) return Key{KeyCode::AcceptCompletion};
+            if (code == VK_TAB && !(GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000) &&
+                !(GetKeyState(VK_LWIN) & 0x8000) && !(GetKeyState(VK_RWIN) & 0x8000))
+                return Key{GetKeyState(VK_SHIFT) & 0x8000 ? KeyCode::PreviousCompletion : KeyCode::NextCompletion};
+            if (ui_settings_.completion_period && key && key->code == KeyCode::Character && key->character == '.' &&
+                !engine_.period_continues_romaji()) return Key{KeyCode::AcceptCompletion, '.'};
+        }
         if (off_mode() && !off_keys_enabled_ && key && key->code == KeyCode::Hiragana) return {};
         return key;
     }
@@ -894,7 +905,8 @@ private:
         KeyPersistence persistence;
         persistence.starting_registration = next.registration_depth() > engine_.registration_depth();
         persistence.starting_forget = next.forgetting() && !engine_.forgetting() && next.forget_target().has_value();
-        const bool writing = result.learning || result.rerank_learning || result.forgetting;
+        const bool writing = result.learning || result.rerank_learning || result.forgetting ||
+            (ui_settings_.dynamic_completion && !result.katakana_reading.empty());
         if (!writing && !persistence.starting_registration && !persistence.starting_forget) return persistence;
         if (persistence.starting_registration || result.registration) persistence.purpose = ScopePurpose::Registration;
         else if (persistence.starting_forget || result.forgetting) persistence.purpose = ScopePurpose::Forget;
@@ -966,6 +978,8 @@ private:
         inference.plan.reset(); inference.text.reset();
     }
     void persist_key_result(const Result& result, const KeyPersistence& persistence) {
+        if (ui_settings_.dynamic_completion && persistence.allowed() && dictionary_)
+            dictionary_->remember_completion(result);
         if (result.forgetting && persistence.allowed() && dictionary_ && dictionary_->forget(*result.forgetting))
             engine_.forget_registration(*result.forgetting);
         if (result.learning && persistence.allowed()) {
@@ -1029,7 +1043,7 @@ private:
                 ? L"推論: 応答待ち（周辺本文なし）" : L"推論: 応答待ち（周辺本文あり）");
         } catch (...) { set_inference_status(this, L"推論: 要求を開始できません。Spaceで通常のSKK操作へ復帰"); }
     }
-    bool remote_learning_read_allowed(const InputCheckpoint& checkpoint, TfEditCookie cookie) const {
+    bool personal_lookup_allowed(const InputCheckpoint& checkpoint, TfEditCookie cookie) const {
         if (!input_unchanged(checkpoint)) return false;
         const auto permission = composition_permission(checkpoint.context.Get(), checkpoint.composition.Get(), cookie,
                                                        input_scope_policy_, ScopePurpose::Lookup);
@@ -1037,16 +1051,35 @@ private:
     }
     HRESULT apply_key(ITfContext* target, TfEditCookie cookie, Key key, bool& applied, ITfContext* origin = nullptr) {
         if (!prepare_key_editor(target, cookie)) return S_OK;
+        const auto checkpoint = input_checkpoint();
+        const bool cycling = key.code == KeyCode::NextCompletion || key.code == KeyCode::PreviousCompletion;
+        if ((cycling || key.code == KeyCode::AcceptCompletion) &&
+            (!personal_lookup_allowed(checkpoint, cookie) || !candidates_.completion_visible(checkpoint.revision))) {
+            if (!input_unchanged(checkpoint)) return S_OK;
+            candidates_.close();
+            if (key.character != '.' || !input_unchanged(checkpoint)) return S_OK;
+            key = {KeyCode::Character, '.'};
+        }
         InputPhaseTiming core(InputTimingPhase::Core);
         auto next = engine_;
-        const auto checkpoint = input_checkpoint();
-        ScopedLearningRead permission([&] { return remote_learning_read_allowed(checkpoint, cookie); });
+        ScopedLearningRead permission([&] { return personal_lookup_allowed(checkpoint, cookie); });
         const auto result = next.handle(key);
         core.finish();
         if (!result.consumed || !input_unchanged(checkpoint)) return S_OK;
+        if (cycling) {
+            // Only the preview changes. Keep the host range and selection untouched.
+            engine_ = std::move(next);
+            applied = true;
+            refresh_candidates(cookie);
+            return S_OK;
+        }
         const bool was_pending = inference_state_.pending.has_value();
         auto persistence = prepare_key_persistence(target, cookie, checkpoint, result, next);
         if (!persistence) return S_OK;
+        if (key.code == KeyCode::AcceptCompletion && (!persistence->allowed() || !candidates_.completion_visible(checkpoint.revision))) {
+            candidates_.close();
+            return S_OK;
+        }
         KeyInference inference(inference_state_);
         if (!prepare_key_inference(target, cookie, checkpoint, was_pending, result, next, inference)) return S_OK;
         score_key_inference(next, inference);
@@ -1079,7 +1112,7 @@ private:
         }
         persist_key_result(result, *persistence);
         Restriction restriction;
-        refresh_candidates(cookie, {}, &restriction);
+        refresh_candidates(cookie, {}, &restriction, !result.conversion_started && !inference.plan);
         if (checkpoint.same_composition(accepted)) report_key_score(cookie, accepted, inference);
         publish_key_mode(target, mode_changed, accepted.revision, indicator_request);
         if (input_unchanged(accepted) && checkpoint.same_composition(accepted)) submit_key_inference(inference, accepted, cookie);
@@ -1124,7 +1157,7 @@ private:
         auto next = engine_;
         const Key single = diff > 0 ? Key{KeyCode::Space} : Key{KeyCode::Character, 'x'};
         const auto checkpoint = input_checkpoint();
-        ScopedLearningRead permission([&] { return remote_learning_read_allowed(checkpoint, cookie); });
+        ScopedLearningRead permission([&] { return personal_lookup_allowed(checkpoint, cookie); });
         for (int i = 0; i < std::abs(diff); ++i) {
             const auto result = next.handle(single);
             if (!result.consumed || !input_unchanged(checkpoint)) return S_OK;
@@ -1209,6 +1242,11 @@ private:
         } catch (...) { if (selection_request_ == request) clear_pending_pointer(); }
     }
     bool suppress_candidate_text(TfEditCookie cookie, const InputCheckpoint& checkpoint, Restriction* restriction = nullptr) {
+        if (engine_.completion()) {
+            if (personal_lookup_allowed(checkpoint, cookie)) return false;
+            if (input_unchanged(checkpoint)) candidates_.close();
+            return true;
+        }
         const bool editor = engine_.registering() || engine_.forgetting();
         if (!editor && engine_.stage() != Stage::Selecting) { candidate_restriction_reported_ = false; return false; }
         const auto permission = composition_permission(checkpoint.context.Get(), checkpoint.composition.Get(), cookie,
@@ -1234,10 +1272,18 @@ private:
         }
         return true;
     }
-    void refresh_candidates(TfEditCookie cookie, std::wstring_view notice = {}, Restriction* restriction = nullptr) noexcept {
+    void refresh_candidates(TfEditCookie cookie, std::wstring_view notice = {}, Restriction* restriction = nullptr,
+                            bool offer_completion = false) noexcept {
         const InputPhaseTiming timing(InputTimingPhase::Candidates);
         const auto checkpoint = input_checkpoint();
         if (notice.empty() && suppress_candidate_text(cookie, checkpoint, restriction)) return;
+        if (offer_completion && ui_settings_.dynamic_completion && engine_.can_complete() &&
+            checkpoint.composition && dictionary_ && dictionary_->registration_allowed()) {
+            try {
+                if (personal_lookup_allowed(checkpoint, cookie)) engine_.refresh_completion();
+            } catch (...) { /* An optional preview must never fail an accepted edit. */ }
+            if (!input_unchanged(checkpoint)) return;
+        }
         candidates_.update(manager_.Get(), checkpoint.context.Get(), engine_, candidate_actions_,
             candidate_visibility_.visible(candidate_settings_), candidate_settings_.keys, notice, ui_settings_.font, ui_settings_.show_input_mode);
         if (!input_unchanged(checkpoint)) return;

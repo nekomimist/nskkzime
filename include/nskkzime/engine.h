@@ -12,7 +12,8 @@ namespace nskkzime {
 enum class Mode { Hiragana, Katakana, Latin, FullWidthLatin };
 enum class Stage { Direct, Reading, Okuri, Selecting, Registering };
 enum class RegistrationPaste { Appended, Inactive, Empty, InvalidText, TooLong };
-enum class KeyCode { Character, Space, Enter, Backspace, Cancel, Hiragana, PageDown, PageUp, SelectCandidate, ForgetCandidate };
+enum class KeyCode { Character, Space, Enter, Backspace, Cancel, Hiragana, PageDown, PageUp, SelectCandidate, ForgetCandidate,
+                     NextCompletion, PreviousCompletion, AcceptCompletion };
 inline constexpr std::size_t candidate_page_size = 7;
 inline constexpr std::size_t max_composition_chars = 1024;
 // Bound both rows and their expanded text, including repeated keys in candidate IDs.
@@ -60,6 +61,12 @@ struct LookupCandidate {
     LookupKey key;
     Candidate candidate;
 };
+struct Completion {
+    std::u32string reading;
+    Candidate candidate;
+    bool kana_only = false; // A kana conversion stays out of ordinary Space conversions.
+};
+inline constexpr std::size_t max_completions = 64;
 struct LearningEvent {
     LookupKey key;
     std::u32string okuri; // Hiragana, separate from the candidate's stem.
@@ -72,6 +79,7 @@ class Dictionary {
 public:
     virtual ~Dictionary() = default;
     virtual std::vector<Candidate> lookup(const LookupKey& key, std::u32string_view okuri = {}) const = 0;
+    virtual std::vector<Completion> complete(std::span<const std::u32string>) const { return {}; }
     // Source priority first, then key order within each source. Raw identities
     // survive until Engine expands and deduplicates the displayed candidates.
     virtual std::vector<LookupCandidate> lookup_many(std::span<const LookupKey> keys, std::u32string_view okuri = {}) const;
@@ -110,6 +118,7 @@ struct Result {
     std::optional<LearningEvent> learning;
     std::optional<LearningEvent> rerank_learning; // Boost-only update for a DoNotLearn fallback.
     std::optional<LearningEvent> forgetting; // Same transactional delivery contract as learning.
+    std::u32string katakana_reading; // Optional session history, subject to the same permission checks.
 };
 
 class Engine {
@@ -119,6 +128,11 @@ public:
     Engine(std::shared_ptr<const Dictionary> dictionary, bool registration_enabled, InputProfile profile);
     InputMethod input_method() const { return profile_.method(); }
     bool would_handle(Key key) const;
+    // The host explicitly requests a preview only for permitted input fields.
+    bool can_complete() const;
+    void refresh_completion();
+    const Completion* completion() const;
+    bool period_continues_romaji() const;
     // GUI hosts can map visible rows to SelectCandidate themselves.
     void set_numeric_candidate_keys(bool enabled) { numeric_candidate_keys_ = enabled; }
     Result handle(Key key);
@@ -219,6 +233,8 @@ private:
     std::shared_ptr<const Dictionary> dictionary_;
     InputProfile profile_;
     Input input_;
+    std::shared_ptr<const std::vector<Completion>> completions_;
+    std::size_t completion_index_ = 0;
     std::vector<Registration> registrations_;
     std::vector<LearningEvent> registered_;
     struct Forget { std::optional<LearningEvent> target; std::u32string answer; };

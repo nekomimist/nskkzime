@@ -75,6 +75,19 @@ int main() {
                 rejects([&] { serialize_settings(settings); });
             }
         }},
+        {"settings/dynamic-completion-opt-in", [&] {
+            const auto defaults = parse_settings("version=1\n");
+            require(!defaults.ui.dynamic_completion && defaults.ui.completion_period &&
+                    serialize_settings(defaults).find("completion") == std::string::npos, "old settings changed");
+            const auto custom = parse_settings("version=1\ndynamic-completion=on\ncompletion-period=off\n");
+            const auto saved = parse_settings(serialize_settings(custom));
+            require(saved.ui.dynamic_completion && !saved.ui.completion_period, "completion preferences lost");
+            for (const auto key : {"dynamic-completion", "completion-period"}) {
+                const auto prefix = std::string("version=1\n") + key;
+                rejects([&] { parse_settings(prefix + "=yes\n"); });
+                rejects([&] { parse_settings(prefix + "=off\n" + key + "=on\n"); });
+            }
+        }},
         {"settings/input-mode-opt-in-roundtrip-and-validation", [&] {
             const auto defaults = parse_settings("version=1\n");
             require(!defaults.ui.show_input_mode && defaults.ui.input_mode_duration_ms == 3000, "old settings enabled input mode UI");

@@ -19,6 +19,8 @@ public:
     explicit RuntimeDictionary(std::function<RuntimeDictionarySnapshot()> loader, bool retry = false);
     explicit RuntimeDictionary(RuntimeDictionarySnapshot immediate);
     ~RuntimeDictionary() override;
+    std::vector<Completion> complete(std::span<const std::u32string>) const override;
+    void remember_completion(const Result&) const noexcept;
     std::vector<Candidate> lookup(const LookupKey&, std::u32string_view okuri = {}) const override;
     std::vector<LookupCandidate> lookup_many(std::span<const LookupKey>, std::u32string_view okuri = {}) const override;
     bool ready() const override;

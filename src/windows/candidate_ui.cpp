@@ -102,11 +102,21 @@ HRESULT CandidateList::GetDescription(BSTR* value) {
     if (!value) return E_POINTER;
     *value = nullptr;
     try {
-        const auto description = kind_ != PopupKind::Candidates ? heading_ + L"\n" + draft_ + L"\n" + hint_ : L"nskkzime 候補一覧";
+        const auto description = kind_ == PopupKind::Completion ? heading_ + L"　" + draft_ :
+            kind_ != PopupKind::Candidates ? heading_ + L"\n" + draft_ + L"\n" + hint_ : L"nskkzime 候補一覧";
         *value = SysAllocString(description.c_str()); return *value ? S_OK : E_OUTOFMEMORY;
     } catch (...) { return E_OUTOFMEMORY; }
 }
-HRESULT CandidateList::GetGUID(GUID* value) { if (!value) return E_POINTER; *value = kind_ == PopupKind::Notice ? notice_ui_guid : kind_ == PopupKind::Editor ? registration_ui_guid : candidate_ui_guid; return S_OK; }
+HRESULT CandidateList::GetGUID(GUID* value) {
+    if (!value) return E_POINTER;
+    switch (kind_) {
+    case PopupKind::Completion: *value = completion_ui_guid; break;
+    case PopupKind::Notice: *value = notice_ui_guid; break;
+    case PopupKind::Editor: *value = registration_ui_guid; break;
+    case PopupKind::Candidates: *value = candidate_ui_guid; break;
+    }
+    return S_OK;
+}
 HRESULT CandidateList::Show(BOOL show) {
     if (!show) { cancel_pointer(); hovered_.reset(); wheel_.reset(); discard_candidate_timing(paint_timing_); }
     requested_visible_ = show != FALSE;
@@ -201,7 +211,7 @@ CandidateList::Layout CandidateList::layout() const noexcept {
 std::optional<std::size_t> CandidateList::hit_test(POINT point) const noexcept {
     RECT area{};
     if (closed_ || !located_ || !requested_visible_ || !window_ || !IsWindowVisible(window_) || !GetClientRect(window_, &area)) return {};
-    if (kind_ == PopupKind::Notice || forgetting_) return {};
+    if (kind_ == PopupKind::Notice || kind_ == PopupKind::Completion || forgetting_) return {};
     const auto [first, end] = visible_rows();
     const auto m = layout();
     return candidate_row_at_top(point, {area.right, m.rows_bottom(area.bottom)}, m.rows_top, m.row_height, first, end);
@@ -236,9 +246,9 @@ void CandidateList::ensure_fonts(UINT dpi) noexcept {
         return CreateFontW(-MulDiv(px, static_cast<int>(dpi_), 96), 0, 0, 0, weight, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, font_face_.c_str());
     };
-    font_ = create(16, FW_NORMAL);
+    font_ = kind_ == PopupKind::Completion ? create(18, FW_SEMIBOLD) : create(16, FW_NORMAL);
     title_font_ = create(13, FW_SEMIBOLD);
-    sub_font_ = create(12, FW_NORMAL);
+    sub_font_ = create(kind_ == PopupKind::Completion ? 14 : 12, FW_NORMAL);
     badge_font_ = create(11, FW_SEMIBOLD);
 }
 
@@ -250,6 +260,16 @@ void CandidateList::update(const Engine& engine, ITfDocumentMgr* document) {
     if (closed_) return;
     if (revision_ != engine.revision()) { cancel_pointer(); hovered_.reset(); }
     revision_ = engine.revision();
+    if (kind_ == PopupKind::Completion) {
+        const auto* item = engine.completion();
+        if (!item) return;
+        heading_ = label(wide(item->candidate.text));
+        draft_ = label(wide(item->reading));
+        document_ = document;
+        updated_ = all_updates;
+        redraw_ = true;
+        return;
+    }
     if (engine.candidates().size() > std::numeric_limits<UINT>::max()) throw std::length_error("too many candidates");
     updated_ = 0;
     if (engine.forgetting()) {
@@ -392,6 +412,12 @@ SIZE CandidateList::measure() {
     if (!dc.value) return {};
     const auto m = layout();
 
+    if (kind_ == PopupKind::Completion) {
+        const auto word = measure_text(dc.value, font_, heading_);
+        const auto reading = measure_text(dc.value, sub_font_, draft_);
+        const auto width = std::min<LONG>(scale(540), word.cx + reading.cx + scale(41));
+        return {width, std::max(word.cy, reading.cy) + scale(14)};
+    }
     if (kind_ == PopupKind::Notice) {
         const auto title_sz = measure_text(dc.value, title_font_, L"単語登録できません");
         const auto body_sz = measure_text(dc.value, font_, label(draft_));
@@ -477,8 +503,10 @@ void CandidateList::render() noexcept {
                 if (root) GetWindowThreadProcessId(root, &root_process);
                 trace(L"owner-context", owner_process == GetCurrentProcessId(), root_process == GetCurrentProcessId(), owner_ == root);
             }
+            const auto title = kind_ == PopupKind::Completion ? L"nskkzime 動的補完" :
+                kind_ == PopupKind::Notice ? L"nskkzime 通知" : kind_ == PopupKind::Editor ? L"nskkzime 単語登録" : L"nskkzime 候補";
             window_ = CreateWindowExW(popup_ex_style,
-                class_name_.c_str(), kind_ == PopupKind::Notice ? L"nskkzime 通知" : kind_ == PopupKind::Editor ? L"nskkzime 単語登録" : L"nskkzime 候補", popup_style, 0, 0, 0, 0,
+                class_name_.c_str(), title, popup_style, 0, 0, 0, 0,
                 owner_, nullptr, module_instance, this);
             if (!window_) { trace(L"window-failed", GetLastError()); UnregisterClassW(class_name_.c_str(), module_instance); class_name_.clear(); return; }
             refresh_theme();
@@ -879,6 +907,28 @@ void CandidateList::paint_footer(SurfaceCanvas& canvas, const Layout& m, int wid
     }
 }
 
+void CandidateList::paint_completion(SurfaceCanvas& canvas, int width, int height) const {
+    const auto dc = canvas.dc();
+    const int middle = height / 2;
+    canvas.fill_rounded_rect({scale(6), middle - scale(9), scale(9), middle + scale(9)},
+        static_cast<float>(scale(2)), theme_.accent);
+    const auto word_width = measure_text(dc, font_, heading_).cx;
+    const auto reading_width = measure_text(dc, sub_font_, draft_).cx;
+    const auto available = std::max<LONG>(0, width - scale(41));
+    const auto split = std::min(word_width, available - std::min(reading_width, available / 3));
+    RECT word{scale(16), 0, scale(16) + split, height};
+    RECT reading{word.right + scale(12), 0, width - scale(13), height};
+    constexpr UINT flags = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
+    {
+        SelectedFont selected(dc, font_);
+        SetTextColor(dc, theme_.text);
+        DrawTextW(dc, heading_.c_str(), -1, &word, flags);
+    }
+    SelectedFont selected(dc, sub_font_);
+    SetTextColor(dc, theme_.text_secondary);
+    DrawTextW(dc, draft_.c_str(), -1, &reading, flags);
+}
+
 void CandidateList::paint(HDC target_dc) const {
     RECT area{};
     if (!GetClientRect(window_, &area)) return;
@@ -896,7 +946,9 @@ void CandidateList::paint(HDC target_dc) const {
     SetBkMode(canvas.dc(), TRANSPARENT);
     const auto m = layout();
 
-    if (kind_ == PopupKind::Notice) {
+    if (kind_ == PopupKind::Completion) {
+        paint_completion(canvas, width, height);
+    } else if (kind_ == PopupKind::Notice) {
         paint_notice(canvas, m, width, height);
     } else if (kind_ == PopupKind::Editor) {
         if (forgetting_) {
@@ -1022,8 +1074,10 @@ void CandidatePresenter::update(ITfThreadMgr* thread, ITfContext* context, const
         ++generation_;
         if (position_context_ && position_context_.Get() != context) invalidate_position();
         const bool notifying = !notice.empty();
-        if (!notifying && !engine.registering() && (engine.stage() != Stage::Selecting || engine.candidates().empty())) { close_ui(); return; }
-        const auto kind = notifying ? PopupKind::Notice : engine.registering() || engine.forgetting() ? PopupKind::Editor : PopupKind::Candidates;
+        if (!notifying && !engine.registering() && !engine.completion() &&
+            (engine.stage() != Stage::Selecting || engine.candidates().empty())) { close_ui(); return; }
+        const auto kind = notifying ? PopupKind::Notice : engine.completion() ? PopupKind::Completion :
+            engine.registering() || engine.forgetting() ? PopupKind::Editor : PopupKind::Candidates;
         if (kind == PopupKind::Candidates && !show_candidates) { close_ui(); return; }
         if (list_ && (list_->kind() != kind || list_->keys() != keys || list_->font_face() != font_face || list_->shows_input_mode() != show_input_mode)) {
             const auto closing_generation = generation_ + 1;

@@ -160,6 +160,32 @@ std::vector<Candidate> UserDictionary::lookup_scope(const LookupKey& key, std::u
     const auto found = entries_.find({key, std::u32string(okuri)});
     return found == entries_.end() ? std::vector<Candidate>{} : found->second;
 }
+std::vector<Completion> UserDictionary::complete(std::span<const std::u32string> prefixes) const {
+    // Round-robin disjoint ranges so the first 64 words under か cannot hide け or こ.
+    struct Range { std::u32string_view prefix; decltype(entries_)::const_iterator it; };
+    std::vector<Range> ranges;
+    for (const auto& prefix : prefixes) {
+        if (prefix.empty()) continue;
+        const auto it = entries_.lower_bound({{prefix}, {}});
+        if (it != entries_.end() && it->first.lookup.reading.starts_with(prefix)) ranges.push_back({prefix, it});
+    }
+    std::vector<Completion> result;
+    while (!ranges.empty()) {
+        for (auto& [prefix, it] : ranges) {
+            while (it != entries_.end() && it->first.lookup.reading.starts_with(prefix)) {
+                const auto& [key, candidates] = *it++;
+                if (key.lookup.okuri || !kana_reading(key.lookup.reading)) continue;
+                result.push_back({key.lookup.reading, candidates.front()});
+                if (result.size() == max_completions) return result;
+                break;
+            }
+        }
+        std::erase_if(ranges, [&](const Range& r) {
+            return r.it == entries_.end() || !r.it->first.lookup.reading.starts_with(r.prefix);
+        });
+    }
+    return result;
+}
 std::optional<LearningEvent> UserDictionary::forget_target(const LookupKey& key, std::u32string_view okuri, std::u32string_view text) const {
     for (const auto& candidate : lookup_scope(key, okuri))
         if (candidate.text == text) return LearningEvent{key, std::u32string(okuri), candidate};

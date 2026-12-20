@@ -162,6 +162,7 @@ struct PageHandles {
     // Appearance
     HWND lbl_show_after = nullptr, lbl_show_after_unit = nullptr, lbl_show_after_desc = nullptr;
     HWND lbl_cand_keys = nullptr, lbl_cand_keys_desc = nullptr;
+    HWND lbl_completion_desc = nullptr;
     HWND lbl_font = nullptr, lbl_duration = nullptr, lbl_duration_unit = nullptr, lbl_mode_desc = nullptr;
     // Dictionaries
     HWND lbl_dict_desc = nullptr, lbl_learn_desc = nullptr;
@@ -917,6 +918,7 @@ void update_enabled(Editor& editor) {
     const HWND p_diag = editor.page(SettingsCategory::Diagnostics);
 
     const bool show_mode = is_checked(p_appear, IDC_SHOW_INPUT_MODE);
+    set_enabled(p_appear, IDC_COMPLETION_PERIOD, is_checked(p_appear, IDC_DYNAMIC_COMPLETION));
     set_enabled(p_appear, IDC_INPUT_MODE_DURATION, show_mode);
     set_enabled(p_appear, IDC_INPUT_MODE_DURATION_SPIN, show_mode);
 
@@ -1024,6 +1026,8 @@ void reload(Editor& editor) {
             settings.candidates.keys == CandidateKeys::Asdfjkl ? 1 : 0, 0);
         select_ui_font(p_appear, settings.ui.font);
         set_checked(p_appear, IDC_SHOW_INPUT_MODE, settings.ui.show_input_mode);
+        set_checked(p_appear, IDC_DYNAMIC_COMPLETION, settings.ui.dynamic_completion);
+        set_checked(p_appear, IDC_COMPLETION_PERIOD, settings.ui.completion_period);
         set_spin_number(p_appear, IDC_INPUT_MODE_DURATION, IDC_INPUT_MODE_DURATION_SPIN, settings.ui.input_mode_duration_ms);
 
         editor.dictionaries = settings.dictionaries;
@@ -1114,6 +1118,8 @@ AppSettings build_draft(Editor& editor) {
     result.candidates.keys = keys == 1 ? CandidateKeys::Asdfjkl : CandidateKeys::Numbers;
     result.ui.font = get_item_text(p_appear, IDC_UI_FONT);
     result.ui.show_input_mode = is_checked(p_appear, IDC_SHOW_INPUT_MODE);
+    result.ui.dynamic_completion = is_checked(p_appear, IDC_DYNAMIC_COMPLETION);
+    result.ui.completion_period = is_checked(p_appear, IDC_COMPLETION_PERIOD);
     result.ui.input_mode_duration_ms = parse_setting_number<unsigned>(
         get_item_text(p_appear, IDC_INPUT_MODE_DURATION), L"入力モードの表示時間", 1, 60000);
     validate_ui_settings(result.ui);
@@ -1453,6 +1459,12 @@ void create_pages(Editor& editor) {
             L"ASDFJKL は Shift なしで選択。Space/x: 次/前、Enter: 確定、PgDn/PgUp: 7件移動。",
             static_role_secondary);
 
+        make_checkbox(p, L"読みの入力中に補完候補を表示する(&C)", IDC_DYNAMIC_COMPLETION, editor);
+        make_checkbox(p, L"ピリオド（.）でも補完候補を確定する(&P)", IDC_COMPLETION_PERIOD, editor);
+        handles.lbl_completion_desc = make_static(p,
+            L"学習が有効なとき、ユーザー辞書と最近のカタカナ語から補完します。\n"
+            L"Tab で次へ、Shift+Tab で前へ、Ctrl+N で確定します。", static_role_secondary);
+
         handles.lbl_font = make_static(p, L"入力 UI 共通フォント(&F)");
         const HWND cb_font = make_combo(p, IDC_UI_FONT, CBS_SORT);
         if (const HDC dc = GetDC(editor.window)) {
@@ -1737,6 +1749,16 @@ int layout_page(Editor& editor, SettingsCategory cat, int width) {
         const int h_keys_desc = sub_h(handles.lbl_cand_keys_desc, inner_w, s(18));
         move(handles.lbl_cand_keys_desc, inner_x, y, inner_w, h_keys_desc);
         y += h_keys_desc;
+        end_card();
+
+        begin_card(L"動的補完");
+        move_item(p, IDC_DYNAMIC_COMPLETION, inner_x, y, inner_w, chk_h);
+        y += chk_h + s(4);
+        move_item(p, IDC_COMPLETION_PERIOD, inner_x, y, inner_w, chk_h);
+        y += chk_h + s(6);
+        const int h_completion = sub_h(handles.lbl_completion_desc, inner_w, s(36));
+        move(handles.lbl_completion_desc, inner_x, y, inner_w, h_completion);
+        y += h_completion;
         end_card();
 
         begin_card(L"フォントと入力モード表示");
@@ -2661,6 +2683,8 @@ bool is_setting_control_id(int id) noexcept {
     case IDC_CANDIDATE_KEYS:
     case IDC_UI_FONT:
     case IDC_SHOW_INPUT_MODE:
+    case IDC_DYNAMIC_COMPLETION:
+    case IDC_COMPLETION_PERIOD:
     case IDC_INPUT_MODE_DURATION:
     case IDC_LEARNING:
     case IDC_INPUT_METHOD:

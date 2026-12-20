@@ -28,6 +28,8 @@ class LearningDictionary final : public Dictionary {
 public:
     LearningDictionary(std::shared_ptr<const Dictionary> base, std::filesystem::path file, std::string container_generation = {});
     ~LearningDictionary() override;
+    std::vector<Completion> complete(std::span<const std::u32string>) const override;
+    void remember_completion(const Result&) const noexcept;
     std::vector<Candidate> lookup(const LookupKey&, std::u32string_view okuri = {}) const override;
     std::vector<LookupCandidate> lookup_many(std::span<const LookupKey>, std::u32string_view okuri = {}) const override;
     bool registration_pending(const LearningEvent&) const override;

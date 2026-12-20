@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace nskkzime {
 struct RomajiRule { std::u32string output; std::string carry; };
@@ -20,6 +21,7 @@ public:
     bool prefix(std::string_view) const;
     std::size_t custom_count() const { return custom_count_; }
 private:
+    friend class Romaji;
     std::map<std::string, RomajiRule, std::less<>> rules_;
     std::size_t custom_count_ = 0;
 };
@@ -36,6 +38,8 @@ public:
     void clear();
     const std::string& pending() const { return pending_; }
     bool accepts(char ch) const; // An explicit continuation, including z + Space.
+    // Disjoint reading prefixes reachable without flushing the unfinished syllable.
+    std::vector<std::u32string> completion_prefixes(std::u32string_view reading) const;
 private:
     std::shared_ptr<const RomajiRules> rules_;
     std::string pending_;
@@ -44,6 +48,7 @@ private:
 };
 
 std::u32string katakana(std::u32string_view text);
+bool kana_reading(std::u32string_view text);
 std::string utf8(std::u32string_view text);
 // Strict decoder: malformed, overlong, surrogate and out-of-range sequences throw.
 std::u32string from_utf8(std::string_view text);

@@ -29,12 +29,19 @@ struct Session {
         check(SUCCEEDED(service->ActivateEx(host.Get(), 1, 0)), "activation failed"); wait_for_dictionary(nskkzime::windows::runtime_dictionary_ready);
     }
     ~Session() { service->Deactivate(); context->pump(); }
-    void key(WPARAM code, bool shift = false) {
-        BYTE state[256]{}; if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80; SetKeyboardState(state);
+    bool send_key(WPARAM code, bool shift = false, bool control = false) {
+        BYTE state[256]{};
+        if (shift) state[VK_SHIFT] = state[VK_LSHIFT] = 0x80;
+        if (control) state[VK_CONTROL] = state[VK_LCONTROL] = 0x80;
+        SetKeyboardState(state);
         const auto scan = static_cast<LPARAM>(MapVirtualKeyW(static_cast<UINT>(code), MAPVK_VK_TO_VSC)) << 16;
         BOOL eaten = FALSE; keys->OnTestKeyDown(context.Get(), code, scan, &eaten);
         if (eaten) keys->OnKeyDown(context.Get(), code, scan, &eaten);
-        check(eaten != FALSE, "test key was not consumed"); keys->OnKeyUp(context.Get(), code, scan, &eaten);
+        BOOL up = FALSE; keys->OnKeyUp(context.Get(), code, scan, &up);
+        return eaten != FALSE;
+    }
+    void key(WPARAM code, bool shift = false) {
+        check(send_key(code, shift), "test key was not consumed");
     }
     void type(std::string_view text) {
         for (const char ch : text) {
@@ -50,11 +57,113 @@ struct Session {
         return ComPtr<CandidateList>(static_cast<CandidateList*>(host->ui.Get()));
     }
     void convert() { type("Kanji"); key(VK_SPACE); }
+    void expect_completion(std::wstring_view expected) {
+        const auto list = snapshot();
+        BOOL shown = FALSE;
+        check(list->kind() == PopupKind::Completion && list->IsShown(&shown) == S_OK && shown, "preview not visible");
+        BSTR description = nullptr;
+        check(list->GetDescription(&description) == S_OK, "preview missing description");
+        const bool match = expected == description;
+        SysFreeString(description);
+        check(match, "wrong completion or reading");
+    }
 };
 template<class F> void until(F predicate) {
     const auto end = GetTickCount64() + 7000;
     do { try { if (predicate()) return; } catch (...) {} Sleep(25); } while (GetTickCount64() < end);
     throw std::runtime_error("click learning did not reach the helper");
+}
+void completion_tests(const std::filesystem::path& root) {
+    const auto dict = root / L"words.skk";
+    const auto config = use_isolated_settings(root, "dictionary=" + settings_path(dict) + "\ndynamic-completion=on\n");
+    std::ofstream(dict, std::ios::binary) << "かぎ /鍵/鉤/\nけち /吝/\nけつい /決意/\nけもの /獣/\n";
+    const auto file = root / L"user-dictionary.nskkdb";
+    {
+        Session s;
+        s.context->active_view.Attach(new test_host::ContextView);
+        s.host->show_ui = TRUE;
+        s.type("K");
+        check(!s.host->ui, "read-only dictionary leaked into previews");
+        s.key(VK_ESCAPE);
+        for (const auto word : {"Keti", "Ketui", "Kemono", "Kagi"}) {
+            s.type(word); s.key(VK_SPACE); s.key(VK_RETURN);
+        }
+        s.type("K"); s.expect_completion(L"鍵　かぎ");
+        s.type("e"); s.expect_completion(L"獣　けもの");
+        s.type("t"); s.expect_completion(L"決意　けつい");
+        const auto writes = s.context->doc->writes;
+        s.key(VK_TAB); s.expect_completion(L"吝　けち");
+        check(s.context->doc->writes == writes && s.context->doc->text.ends_with(L"けt"), "cycling rewrote preedit");
+        s.key(VK_TAB, true); s.expect_completion(L"決意　けつい");
+        s.context->doc->reject_write = true;
+        check(!s.send_key('N', false, true), "failed preview confirmation consumed Ctrl+N");
+        s.context->doc->reject_write = false;
+        check(s.send_key('N', false, true) && !s.host->ui && s.context->composition->ended &&
+            s.context->doc->text.ends_with(L"鍵決意"), "Ctrl+N did not confirm preview");
+        s.type("K."); check(s.context->doc->text.ends_with(L"決意決意"), "period did not use recent reading");
+        s.type("Konpyu-ta-qK"); s.expect_completion(L"コンピューター　こんぴゅーたー");
+        s.type("."); check(s.context->doc->text.ends_with(L"コンピューターコンピューター"), "katakana preview failed");
+        s.type("K"); s.context->input_scope = IS_PRIVATE; s.context->notify();
+        check(!s.host->ui, "private scope retained preview");
+        s.type("e"); check(!s.host->ui, "private field exposed history");
+        s.type("imemoq");
+        s.context->input_scope = IS_DEFAULT;
+        s.type("K"); s.expect_completion(L"コンピューター　こんぴゅーたー");
+        s.key(VK_ESCAPE);
+        s.host->show_ui = FALSE;
+        s.type("Ke"); s.type(".");
+        check(s.context->doc->text.ends_with(L"け。"), "hidden preview consumed punctuation");
+        s.key(VK_ESCAPE);
+        s.type("K"); check(!s.send_key(VK_TAB), "hidden preview consumed Tab");
+        s.context->pump();
+        s.type("K"); check(!s.send_key('N', false, true), "hidden preview consumed Ctrl+N");
+        s.context->pump();
+        until([&] { return read_user_dictionary(file).revision() == 6; });
+        check(read_user_dictionary(file).lookup({U"こんぴゅーたー"}).empty(), "kana history changed conversions");
+    }
+    auto settings = read_settings(config);
+    settings.ui.completion_period = false;
+    save_settings(config, settings);
+    {
+        Session s;
+        s.context->active_view.Attach(new test_host::ContextView);
+        s.host->show_ui = TRUE;
+        // The saved dictionary loads asynchronously in a new service. Only
+        // persisted words should return, without any new conversion or learning.
+        until([&] {
+            s.type("Ka");
+            if (s.host->ui) return true;
+            s.key(VK_ESCAPE);
+            return false;
+        });
+        s.expect_completion(L"鍵　かぎ");
+        s.key(VK_ESCAPE);
+        s.type("Ko"); check(!s.host->ui, "katakana history survived a new session");
+        s.key(VK_ESCAPE);
+        s.type("NyuuryokuqN"); s.expect_completion(L"ニュウリョク　にゅうりょく");
+        s.type("."); check(s.context->doc->text.ends_with(L"ん。"), "disabled period committed preview");
+        s.key(VK_ESCAPE);
+        // Resolve recent readings against the current first candidate, including
+        // a pending deletion that may not have reached the file yet.
+        s.type("Kagi"); s.key(VK_SPACE); s.key('2');
+        s.type("K"); s.expect_completion(L"鉤　かぎ");
+        s.type("agi"); s.key(VK_SPACE); s.type("Xyes"); s.key(VK_RETURN);
+        s.key(VK_ESCAPE);
+        s.type("K"); s.expect_completion(L"鍵　かぎ");
+        s.context->input_scope = IS_NUMERIC_PIN;
+        check(!s.send_key('N', false, true) && !s.host->ui && s.context->doc->text.ends_with(L"k"),
+              "scope change before confirmation leaked preview");
+        until([&] { return read_user_dictionary(file).revision() == 8; });
+    }
+    settings.learning = false;
+    save_settings(config, settings);
+    {
+        Session s;
+        s.context->active_view.Attach(new test_host::ContextView);
+        s.host->show_ui = TRUE;
+        s.type("Konpyu-ta-qK");
+        check(!s.host->ui, "learning off exposed a saved word or collected kana history");
+    }
 }
 void candidate_settings_tests(const std::filesystem::path& root) {
     const auto dictionary = root / L"candidate-settings.skk", config = root / L"candidate-settings.ini";
@@ -253,6 +362,7 @@ int wmain(int argc, wchar_t** argv) {
             check(s.context->doc->text == L"感じ" && s.host->ui, "wheel up did not return to previous candidate");
         }
         candidate_settings_tests(root);
+        completion_tests(root / L"completion");
         check(module_objects == 0, "click sessions or UI retained the service");
         std::cout << "PASS deferred clicks, stale requests, retries, private scopes, registration draft, persistence and lifetime\n";
         result = 0;

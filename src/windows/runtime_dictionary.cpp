@@ -97,6 +97,15 @@ void RuntimeDictionary::learn(const LearningEvent& event) const noexcept {
     const auto snapshot = state_->snapshot.load();
     if (snapshot && snapshot->registration && snapshot->learning) snapshot->learning->learn(event);
 }
+std::vector<Completion> RuntimeDictionary::complete(std::span<const std::u32string> prefixes) const {
+    const auto snapshot = state_->snapshot.load();
+    if (!snapshot || !snapshot->registration || !snapshot->learning) return {};
+    return snapshot->learning->complete(prefixes);
+}
+void RuntimeDictionary::remember_completion(const Result& result) const noexcept {
+    const auto snapshot = state_->snapshot.load();
+    if (snapshot && snapshot->registration && snapshot->learning) snapshot->learning->remember_completion(result);
+}
 void RuntimeDictionary::learn_rerank(const LearningEvent& event) const noexcept {
     const auto snapshot = state_->snapshot.load();
     if (snapshot && snapshot->registration && snapshot->learning) snapshot->learning->learn_rerank(event);

@@ -103,7 +103,9 @@ void validate_ui_settings(const UiSettings& settings) {
 }
 std::wstring ui_settings_status(const UiSettings& settings) {
     return L"入力UIのフォント: " + settings.font + L"\r\n入力モード表示: " +
-        (settings.show_input_mode ? std::to_wstring(settings.input_mode_duration_ms) + L"ms / 単語登録中は常時表示" : L"オフ");
+        (settings.show_input_mode ? std::to_wstring(settings.input_mode_duration_ms) + L"ms / 単語登録中は常時表示" : L"オフ") +
+        L"\r\n動的補完: " + (!settings.dynamic_completion ? L"オフ" :
+            settings.completion_period ? L"オン（Ctrl+N または . で確定）" : L"オン（Ctrl+N で確定）");
 }
 void validate_candidate_settings(const CandidateSettings& settings) {
     if (settings.show_after < 1 || settings.show_after > 99)

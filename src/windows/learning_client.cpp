@@ -59,6 +59,8 @@ struct LearningDictionary::State {
     NativeHandle wake{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
     std::mutex mutex;
     std::deque<LearningRequest> queue;
+    struct Recent { std::u32string reading; bool kana_only; };
+    std::deque<Recent> recent;
     std::uint64_t capacity_rejections = 0;
     bool stop = false;
     std::wstring report = L"学習: 接続待ち";
@@ -238,6 +240,52 @@ LearningDictionary::LearningDictionary(std::shared_ptr<const Dictionary> base, s
 LearningDictionary::~LearningDictionary() {
     { const std::lock_guard lock(state_->mutex); state_->stop = true; }
     SetEvent(state_->wake.get()); // No join in a TSF callback or DLL unload.
+}
+void LearningDictionary::remember_completion(const Result& result) const noexcept {
+    if (state_->scoped_queries) return;
+    const bool kana_only = !result.katakana_reading.empty();
+    if (!kana_only && (!result.learning || result.learning->key.okuri)) return;
+    const auto& reading = kana_only ? result.katakana_reading : result.learning->key.reading;
+    if (!kana_reading(reading)) return;
+    try {
+        const std::lock_guard lock(state_->mutex);
+        auto& recent = state_->recent;
+        std::erase_if(recent, [&](const auto& item) { return item.reading == reading; });
+        recent.push_front({reading, kana_only});
+        if (recent.size() > 128) recent.pop_back();
+    } catch (...) { /* History is optional, and the edit has already succeeded. */ }
+}
+std::vector<Completion> LearningDictionary::complete(std::span<const std::u32string> prefixes) const {
+    // AppContainers only have permission to ask the broker about exact conversions.
+    if (state_->scoped_queries) return {};
+    std::vector<Completion> result;
+    // Pin a consistent view without holding the writer lock during range scans.
+    std::unique_lock lock(state_->mutex);
+    const auto snapshot = state_->snapshot;
+    const auto& data = *snapshot;
+    const auto pending = state_->queue;
+    const auto add_user = [&](const std::u32string& reading) {
+        auto candidates = State::scope(data, pending, {reading}, {});
+        if (!candidates.empty()) result.push_back({reading, std::move(candidates.front())});
+    };
+    // Keep only reading identities in history. Resolve the current top spelling
+    // again so a deletion or a change from another app is respected.
+    for (const auto& item : state_->recent) {
+        const auto& reading = item.reading;
+        if (!std::ranges::any_of(prefixes, [&](const auto& prefix) { return reading.starts_with(prefix); })) continue;
+        if (item.kana_only) result.push_back({reading, {"", katakana(reading), U""}, true});
+        else add_user(reading);
+        if (result.size() == max_completions) return result;
+    }
+    lock.unlock();
+    for (auto& saved : data.complete(prefixes)) {
+        if (std::ranges::any_of(result, [&](const auto& item) { return item.reading == saved.reading; })) continue;
+        if (std::ranges::any_of(pending, [&](const auto& req) { return req.event.key.reading == saved.reading; }))
+            add_user(saved.reading);
+        else result.push_back(std::move(saved));
+        if (result.size() == max_completions) break;
+    }
+    return result;
 }
 std::vector<Candidate> LearningDictionary::lookup(const LookupKey& key, std::u32string_view okuri) const {
     std::vector<Candidate> result;

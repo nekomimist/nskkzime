@@ -47,7 +47,8 @@ std::optional<std::size_t> candidate_row_at_top(POINT, SIZE client, int top, int
 std::optional<std::size_t> candidate_row_at(POINT, SIZE client, int padding, int line_height,
     bool registration, std::size_t first, std::size_t end) noexcept;
 inline constexpr GUID registration_ui_guid = {0x5422d011, 0x5654, 0x440d, {0x97, 0xdd, 0x64, 0xa2, 0xfa, 0xef, 0x4a, 0x2a}};
-enum class PopupKind { Candidates, Editor, Notice };
+inline constexpr GUID completion_ui_guid = {0x4a693f52, 0x76a6, 0x4967, {0x93, 0x60, 0xb7, 0x10, 0xfd, 0xbc, 0x35, 0x6f}};
+enum class PopupKind { Candidates, Editor, Notice, Completion };
 // Count accepted user conversion steps, independently of candidate reordering
 // and async generation. A failed host edit must not advance this state.
 class CandidateVisibility {
@@ -102,6 +103,10 @@ public:
     std::wstring_view font_face() const { return font_face_; }
     bool shows_input_mode() const { return show_input_mode_; }
     bool presentation_available() const { return !closed_ && (!requested_visible_ || (window_ && IsWindowVisible(window_))); }
+    bool completion_visible(std::uint64_t revision) const {
+        return kind_ == PopupKind::Completion && revision_ == revision && requested_visible_ &&
+            located_ && !redraw_ && presentation_available();
+    }
     void show_paste_error(const wchar_t* reason);
 private:
     struct Row {
@@ -138,6 +143,7 @@ private:
     void paint_registration_header(SurfaceCanvas&, const Layout&, int width) const;
     void paint_forget_body(SurfaceCanvas&, const Layout&, int width) const;
     void paint_notice(SurfaceCanvas&, const Layout&, int width, int height) const;
+    void paint_completion(SurfaceCanvas&, int width, int height) const;
     void paint_footer(SurfaceCanvas&, const Layout&, int width, int top) const;
     std::optional<std::size_t> hit_test(POINT) const noexcept;
     void cancel_pointer() noexcept;
@@ -200,6 +206,9 @@ public:
     void close() noexcept;
     Key selection_key(Key, const Engine&) const noexcept;
     bool presentation_available() const { return list_ && list_->presentation_available(); }
+    bool completion_visible(std::uint64_t revision) const {
+        return begun_ && list_ && list_->completion_visible(revision);
+    }
 private:
     void close_ui() noexcept;
     Microsoft::WRL::ComPtr<ITfUIElementMgr> manager_;

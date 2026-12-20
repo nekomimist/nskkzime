@@ -65,6 +65,12 @@ const SettingField setting_fields[] = {
     {"show-input-mode", "duplicate input mode setting", [](AppSettings& s, std::string_view value) {
         s.ui.show_input_mode = parse_toggle(value, "show-input-mode must equal on or off");
     }},
+    {"dynamic-completion", "duplicate dynamic-completion setting", [](AppSettings& s, std::string_view value) {
+        s.ui.dynamic_completion = parse_toggle(value, "dynamic-completion must equal on or off");
+    }},
+    {"completion-period", "duplicate completion-period setting", [](AppSettings& s, std::string_view value) {
+        s.ui.completion_period = parse_toggle(value, "completion-period must equal on or off");
+    }},
     {"input-mode-duration-ms", "duplicate input mode setting", [](AppSettings& s, std::string_view value) {
         s.ui.input_mode_duration_ms = parse_number<unsigned int>(value, "invalid input-mode-duration-ms");
     }},
@@ -184,6 +190,8 @@ std::string serialize(const AppSettings& settings) {
     validate_ui_settings(settings.ui);
     if (settings.ui.font != default_ui_font) bytes += "ui-font=" + utf8_message(settings.ui.font) + "\n";
     if (settings.ui.show_input_mode) bytes += "show-input-mode=on\n";
+    if (settings.ui.dynamic_completion) bytes += "dynamic-completion=on\n";
+    if (!settings.ui.completion_period) bytes += "completion-period=off\n";
     if (settings.ui.input_mode_duration_ms != default_input_mode_duration_ms)
         bytes += "input-mode-duration-ms=" + std::to_string(settings.ui.input_mode_duration_ms) + "\n";
     validate_candidate_settings(settings.candidates);

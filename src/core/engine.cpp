@@ -66,6 +66,7 @@ const std::vector<Candidate>& Engine::candidates() const {
     return input_.candidates ? *input_.candidates : empty;
 }
 void Engine::clear_composition() {
+    completions_.reset();
     forget_.reset();
     input_.stage = Stage::Direct;
     input_.abbrev = false;
@@ -238,7 +239,29 @@ std::u32string Engine::composition_text() const {
     if (input_.stage == Stage::Selecting) return literal_text();
     return display(input_.reading + input_.okuri) + ascii(input_.romaji.pending());
 }
+bool Engine::can_complete() const {
+    return stage() == Stage::Reading && !input_.abbrev &&
+        (!input_.reading.empty() || !input_.romaji.pending().empty());
+}
+void Engine::refresh_completion() {
+    completions_.reset();
+    if (!can_complete()) return;
+    const auto prefixes = input_.romaji.completion_prefixes(input_.reading);
+    if (prefixes.empty()) return;
+    auto items = dictionary_->complete(prefixes);
+    if (items.empty()) return;
+    completions_ = std::make_shared<const std::vector<Completion>>(std::move(items));
+    completion_index_ = 0;
+}
+const Completion* Engine::completion() const {
+    return completions_ && can_complete() ? &(*completions_)[completion_index_] : nullptr;
+}
+bool Engine::period_continues_romaji() const {
+    return !input_.romaji.pending().empty() && input_.romaji.accepts('.');
+}
 bool Engine::would_handle(Key key) const {
+    if (key.code == KeyCode::NextCompletion || key.code == KeyCode::PreviousCompletion || key.code == KeyCode::AcceptCompletion)
+        return completion() != nullptr;
     if (key.code == KeyCode::ForgetCandidate) return input_.stage == Stage::Selecting || forgetting();
     if (key.code == KeyCode::PageDown || key.code == KeyCode::PageUp || key.code == KeyCode::SelectCandidate)
         return input_.stage == Stage::Selecting;
@@ -373,6 +396,20 @@ Result Engine::handle(Key key) {
     result.consumed = true;
     ++revision_;
     registration_limit_ = false;
+    if (key.code == KeyCode::NextCompletion || key.code == KeyCode::PreviousCompletion) {
+        const auto size = completions_->size();
+        completion_index_ = (completion_index_ + (key.code == KeyCode::NextCompletion ? 1 : size - 1)) % size;
+        return result;
+    }
+    if (key.code == KeyCode::AcceptCompletion) {
+        const auto& item = *completion();
+        result.committed = item.candidate.text;
+        if (item.kana_only) result.katakana_reading = item.reading;
+        else result.learning = LearningEvent{{item.reading}, {}, item.candidate};
+        clear_composition();
+        return result;
+    }
+    completions_.reset();
     if (forgetting()) return handle_forgetting(key);
     if (input_.stage == Stage::Selecting && (key.code == KeyCode::ForgetCandidate ||
         (profile_.method() == InputMethod::Skk && key.code == KeyCode::Character && key.character == 'X'))) {
@@ -582,6 +619,8 @@ void Engine::handle_kana_command(Result& result) {
     else {
         auto text = input_.reading + input_.okuri;
         result.committed += input_.mode == Mode::Hiragana ? katakana(text) : text;
+        if (input_.mode == Mode::Hiragana && !registering() && input_.stage == Stage::Reading && kana_reading(text))
+            result.katakana_reading = std::move(text);
         clear_composition();
     }
 }

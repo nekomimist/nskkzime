@@ -1,4 +1,5 @@
 #include "nskkzime/romaji.h"
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <iterator>
@@ -135,6 +136,42 @@ Romaji::Romaji(std::shared_ptr<const RomajiRules> rules) : rules_(std::move(rule
     if (!rules_) throw std::invalid_argument("romaji rules must not be null");
 }
 bool Romaji::accepts(char ch) const { return rules_->prefix(pending_ + ch); }
+bool kana_reading(std::u32string_view text) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto ch = text[i];
+        if ((ch >= U'ぁ' && ch <= U'ゖ') || ch == U'ー') continue;
+        if (ch == U'゛' && i && text[i - 1] == U'う') continue; // AZIK spells ヴ as う゛.
+        return false;
+    }
+    return !text.empty();
+}
+std::vector<std::u32string> Romaji::completion_prefixes(std::u32string_view reading) const {
+    if (!reading.empty() && !kana_reading(reading)) return {};
+    if (pending_.empty() || carried_n_) {
+        if (reading.empty()) return {};
+        return {std::u32string(reading)};
+    }
+    std::vector<std::u32string> suffixes;
+    if (pending_ == "n") suffixes.emplace_back(U"ん");
+    const bool doubled = pending_.size() == 1 && consonant(pending_.front()) && !accepts(pending_.front());
+    const auto& table = rules_->rules_;
+    for (auto it = table.lower_bound(pending_); it != table.end() && it->first.starts_with(pending_); ++it) {
+        const auto& kana = it->second.output;
+        if (!kana_reading(kana)) continue;
+        suffixes.push_back(kana);
+        if (doubled) suffixes.push_back(U"っ" + kana);
+    }
+    // "ki" already covers "kya", and "tu" and "tsu" share an output.
+    std::ranges::sort(suffixes);
+    std::vector<std::u32string> prefixes;
+    std::u32string_view previous;
+    for (const auto& suffix : suffixes) {
+        if (!previous.empty() && suffix.starts_with(previous)) continue;
+        prefixes.emplace_back(reading).append(suffix);
+        previous = suffix;
+    }
+    return prefixes;
+}
 std::u32string Romaji::resolve_pending(char ch) {
     if (pending_.empty() || accepts(ch) || (pending_ == "n" && (ch == 'n' || ch == '\'')) ||
         (pending_.size() == 1 && pending_[0] == ch && consonant(ch))) return {};
