@@ -10,7 +10,13 @@ $ErrorActionPreference = 'Stop'
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'nskkzime requires Windows.' }
 $directory = [IO.Path]::GetFullPath($PackageDirectory)
 $installer = Join-Path $directory 'bin/nskkzime_setup.exe'
-if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Installer not found: $installer" }
+# The Windows shell can fail to launch a long executable path even when
+# the files are accessible. Give advice only if lookup or launch fails.
+$pathHint = ''
+if ($installer.Length -ge 260) {
+    $pathHint = " The setup path is $($installer.Length) characters long. Use a shorter Scoop root so the path to nskkzime_setup.exe is under 260 characters."
+}
+if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Installer not found: $installer$pathHint" }
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'manifest.json') -Raw | ConvertFrom-Json
 # Match Scoop's ARM64 detection even in an emulated PowerShell. Native setup
 # also checks the real machine type before making changes or requesting UAC.
@@ -32,7 +38,10 @@ $start = @{
     PassThru = $true; WindowStyle = 'Normal'
 }
 try { $child = Start-Process @start }
-catch { throw "nskkzime $Action could not start. Approve UAC as the same user and retry. $($_.Exception.Message)" }
+catch {
+    if ($pathHint) { throw "nskkzime $Action could not start.$pathHint $($_.Exception.Message)" }
+    throw "nskkzime $Action could not start. Approve UAC as the same user and retry. $($_.Exception.Message)"
+}
 try {
     # Start-Process -Wait also waits for descendants, including the persistent
     # broker that setup launches. Wait only for the setup process itself.

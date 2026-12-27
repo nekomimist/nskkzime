@@ -53,6 +53,9 @@ try {
     Expect-Failure { & $ScoopScript -Action Install -PackageDirectory $directory } 'UAC cancelled fixture'
     $calls = $state.Calls
     Expect-Failure { & $ScoopScript -Action Install -PackageDirectory (Join-Path $fixture 'missing') } 'Installer not found'
+    # Keep the package directory below MAX_PATH while its setup executable reaches the limit.
+    $longDirectory = ($fixture + '\missing-').PadRight((260 - '\bin\nskkzime_setup.exe'.Length), 'a')
+    Expect-Failure { & $ScoopScript -Action Install -PackageDirectory $longDirectory } 'shorter Scoop root'
     Assert-Scoop ($state.Calls -eq $calls) 'Missing package attempted to elevate.'
     @{format_version=7;architecture='arm64';variant='zenz-cpu';channel='experimental'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'manifest.json')
     Expect-Failure { & $ScoopScript -Action Install -PackageDirectory $directory } 'Scoop requires the native'

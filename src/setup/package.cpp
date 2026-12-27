@@ -32,9 +32,17 @@ bool same_path(const fs::path& a, const fs::path& b) {
     const auto left = a.lexically_normal().make_preferred(), right = b.lexically_normal().make_preferred();
     return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_EQUAL;
 }
+fs::path extended_path(const fs::path& path) {
+    // A short directory can contain files over MAX_PATH. Use extended local
+    // drive paths only for I/O, keeping ordinary paths for parent checks and
+    // registration. The extended syntax requires normalized backslashes.
+    if (!path.is_absolute() || path.native()[1] != L':') return path;
+    return LR"(\\?\)" + path.lexically_normal().make_preferred().native();
+}
 void no_reparse(const fs::path& path) {
     for (auto current = fs::absolute(path).lexically_normal(); !current.empty();) {
-        const auto attributes = GetFileAttributesW(current.c_str());
+        const auto file = extended_path(current);
+        const auto attributes = GetFileAttributesW(file.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES) {
             const auto error = GetLastError();
             require(error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND, "Cannot inspect path: " + utf8(current.native()));
@@ -46,7 +54,8 @@ void no_reparse(const fs::path& path) {
 }
 std::string read_file(const fs::path& path, size_t limit) {
     no_reparse(path);
-    Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    const auto file_path = extended_path(path);
+    Handle file(CreateFileW(file_path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     win_check(file.value != INVALID_HANDLE_VALUE, "Open " + utf8(path.native()));
     BY_HANDLE_FILE_INFORMATION info{};
     win_check(GetFileInformationByHandle(file.value, &info), "Inspect file");
@@ -61,7 +70,8 @@ std::string read_file(const fs::path& path, size_t limit) {
 }
 void write_new(const fs::path& path, const std::string& data) {
     no_reparse(path);
-    Handle file(CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    const auto file_path = extended_path(path);
+    Handle file(CreateFileW(file_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
     win_check(file.value != INVALID_HANDLE_VALUE, "Create " + utf8(path.native()));
     DWORD written = 0;
     win_check(WriteFile(file.value, data.data(), static_cast<DWORD>(data.size()), &written, nullptr), "Write file");
@@ -279,9 +289,11 @@ Bundle verify_release(const fs::path& directory, bool arm) {
             identities[group] = info;
         }
     }
-    for (const auto& item : fs::recursive_directory_iterator(bundle.directory)) {
-        no_reparse(item.path());
-        const auto relative = utf8(item.path().lexically_relative(bundle.directory).generic_wstring());
+    const auto scan_root = extended_path(bundle.directory);
+    for (const auto& item : fs::recursive_directory_iterator(scan_root)) {
+        const auto entry = item.path().lexically_relative(scan_root);
+        no_reparse(bundle.directory / entry);
+        const auto relative = utf8(entry.generic_wstring());
         if (item.is_directory()) require(package_directory(relative), "Unexpected package directory");
         else require(item.is_regular_file() && expected.contains(relative), "Unexpected package file: " + relative);
     }

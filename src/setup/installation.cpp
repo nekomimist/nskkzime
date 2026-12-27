@@ -72,10 +72,11 @@ Bundle Installation::stage(const fs::path& source) {
     fs::create_directory(staging);
     // The verified fixed inventory is authoritative; never follow arbitrary manifest paths.
     for (const auto& name : bundle.files) {
+        const auto file = bundle.directory / wide(name);
         const auto target = staging / wide(name);
-        no_reparse(bundle.directory / wide(name));
-        fs::create_directories(target.parent_path());
-        fs::copy_file(bundle.directory / wide(name), target, fs::copy_options::none);
+        no_reparse(file);
+        fs::create_directories(extended_path(target.parent_path()));
+        fs::copy_file(extended_path(file), extended_path(target), fs::copy_options::none);
     }
     require(verify_(staging).version == bundle.version, "Package changed while copying; staging retained");
     win_check(MoveFileExW(staging.c_str(), destination.c_str(), MOVEFILE_WRITE_THROUGH), "Commit staged version");

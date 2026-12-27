@@ -21,6 +21,7 @@ void win_check(bool condition, const std::string& operation);
 std::string utf8(const std::wstring& value);
 std::wstring wide(const std::string& value);
 bool same_path(const fs::path& a, const fs::path& b);
+fs::path extended_path(const fs::path& path);
 void no_reparse(const fs::path& path);
 std::string read_file(const fs::path& path, size_t limit = 128 * 1024 * 1024);
 void write_new(const fs::path& path, const std::string& data);

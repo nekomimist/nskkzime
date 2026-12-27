@@ -37,14 +37,16 @@ std::string image(const std::string& name) {
     return bytes;
 }
 Bundle fixture(const fs::path& path, int format, const std::string& label) {
-    fs::create_directories(path);
+    fs::create_directories(extended_path(path));
     Json manifest{{"format_version", format}, {"product", "nskkzime"}, {"architecture", "x64"}, {"variant", "zenz-cpu"},
         {"configuration", "Release"}, {"version", "0.2.0"}, {"first_party_license", "MIT"},
         {"binary_build_metadata", build_info(false)}, {"x86_build_metadata", build_info(true)},
         {"binary_build_revision", std::string(40, 'a')}, {"files", Json::array()}};
     for (const auto& name : package_names(format)) {
         auto bytes = name.starts_with("bin/") ? image(name) : label;
-        const auto target = path / wide(name); fs::create_directories(target.parent_path()); write_new(target, bytes);
+        const auto target = path / wide(name);
+        fs::create_directories(extended_path(target.parent_path()));
+        write_new(target, bytes);
         manifest["files"].push_back({{"path", name}, {"size", bytes.size()}, {"sha256", sha256(bytes)}});
     }
     write_new(path / L"manifest.json", manifest.dump());
@@ -79,7 +81,6 @@ void startup_command_test(const fs::path& root) {
     check(code == 23, "Startup command launched the wrong child or lost its arguments");
 }
 void arm64_release_test(const fs::path& root, const fs::path& source) {
-    fs::create_directory(root);
     fails([&] { verify_x64_package(source); });
     fs::path native, x86, startup;
     Installation install(root, {
@@ -93,7 +94,7 @@ void arm64_release_test(const fs::path& root, const fs::path& source) {
     check(first.format == 9 && same_path(native, first.dll()) && same_path(x86, first.x86()) &&
         same_path(startup, first.broker()), "ARM64 release registration");
     const auto copy = root / L"update";
-    fs::copy(source, copy, fs::copy_options::recursive);
+    fs::copy(extended_path(fs::absolute(source)), extended_path(copy), fs::copy_options::recursive);
     const auto readme = copy / L"README.md";
     replace_file(readme, read_file(readme) + "\nUpdate fixture\n");
     rehash(copy, "README.md");
@@ -119,6 +120,29 @@ void arm64_release_test(const fs::path& root, const fs::path& source) {
     replace_file(copy / L"bin/nskkzime_tsf.dll", dll);
     rehash(copy, "bin/nskkzime_tsf.dll");
     fails([&] { install.stage(copy); }, "ARM64X");
+}
+void long_path_test(const fs::path& root, const Backend& backend) {
+    // Reproduce both a deep Scoop extraction and a long staging destination
+    // without relying on the checkout location or the machine's long-path policy.
+    auto apps = root / L"Scoop 日本語";
+    while (apps.native().size() < MAX_PATH) apps /= std::wstring(48, L'p');
+    apps /= L"apps/nskkzime";
+    auto managed = root / L"programs";
+    const auto staged_file = fs::path("staging-" + unique_suffix()) / L"bin/nskkzime_user_dictionary.exe";
+    while ((managed / staged_file).native().size() < MAX_PATH) managed /= L"directory";
+    fs::create_directories(managed);
+    Installation install(managed, backend, verify_x64_package);
+    for (const auto* version : {"0.4.0", "0.5.0"}) {
+        const auto package = fixture(apps / version / L"package", 8, version);
+        const auto staged = install.stage(package.directory);
+        check(staged.version == package.version, "Long path changed the staged package");
+        install.transition(staged.version);
+        check(backend.read_registration(false) == staged.dll() && backend.read_registration(true) == staged.x86(),
+            "Long path changed the registered DLL paths");
+        write_new(package.directory / L"bin/extra", "unexpected");
+        fails([&] { install.stage(package.directory); }, "Unexpected package file");
+    }
+    install.transition({});
 }
 void retention_test(const fs::path& root) {
     fs::create_directory(root);
@@ -221,11 +245,12 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring(argv[1]) == L"--process-child") return 23;
     if (argc == 2 && std::wstring(argv[1]) == L"--replace") return 23;
     // All filesystem changes stay in this uniquely named CTest working directory.
-    const auto root = fs::absolute(fs::path("native-setup-test-" + unique_suffix()));
+    const auto root = fs::absolute(fs::path("setup-" + unique_suffix().substr(0, 32)));
     try {
+        check(fs::create_directory(root), "Test directory already exists");
         if (argc == 3 && std::wstring_view(argv[1]) == L"--arm64-package") {
             arm64_release_test(root, argv[2]);
-            no_reparse(root); fs::remove_all(root);
+            no_reparse(root); fs::remove_all(extended_path(root));
             std::cout << "PASS ARM64 release, update, rollback, unregister and invalid package rejection\n";
             return 0;
         }
@@ -240,7 +265,6 @@ int wmain(int argc, wchar_t** argv) {
         check(appended_log("old error\n", "old error\n").empty(), "Stale failure must not be reported again");
         check(appended_log("old error\n", "replaced log\n").empty(), "Replaced log must not be treated as appended records");
         check(appended_log({}, std::string(32768, 'x')).size() < 16500, "Failure output must be bounded");
-        fs::create_directory(root);
         const auto source = root / L"package 日本語 space";
         auto a = fixture(source, 8, "A");
         fails([&] { verify_arm64_package(source); });
@@ -335,8 +359,9 @@ int wmain(int argc, wchar_t** argv) {
         fails([&] { install.recover(); }, "Invalid journal"); check(calls == before_reject, "Malformed journal changed registration");
         fs::remove(managed_root / L"transaction.json");
         check(!install.status().at("AvailableVersions").empty(), "Status must retain available versions");
+        long_path_test(root, backend);
         retention_test(root / L"retention");
-        std::cout << "PASS native package validation, legacy migration, both ABI transitions, failure rollback, journal recovery, version retention, quoting and ACL rejection\n";
-        no_reparse(root); fs::remove_all(root); return 0;
+        std::cout << "PASS native package validation, long paths, legacy migration, both ABI transitions, failure rollback, journal recovery, version retention, quoting and ACL rejection\n";
+        no_reparse(root); fs::remove_all(extended_path(root)); return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << " (fixtures retained at " << utf8(root.native()) << ")\n"; return 1; }
 }
