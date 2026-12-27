@@ -10,14 +10,16 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-# Keep the development entry point, with one production implementation on x64.
+# Both release architectures use the native installer.
 if (-not $ExperimentalArm64) {
     if ($PSBoundParameters.ContainsKey('BrokerConfig') -or $Action -eq 'Plan') { throw 'BrokerConfig and Plan are ARM64 experimental options.' }
     $setup = Join-Path $PackageDirectory 'bin/nskkzime_setup.exe'
     if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) {
-        $setup = Join-Path $PSScriptRoot '../out/build/windows-x64-zenz/Release/nskkzime_setup.exe'
+        $setup = Join-Path $PSScriptRoot $(if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') {
+            '../out/arm64x/Release/nskkzime_setup.exe'
+        } else { '../out/build/windows-x64-zenz/Release/nskkzime_setup.exe' })
     }
-    if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Native setup is missing. Build/package the current x64 Release first.' }
+    if (-not (Test-Path -LiteralPath $setup -PathType Leaf)) { throw 'Native setup is missing. Build/package the current Release first.' }
     $arguments = @('--action', $Action, '--package-directory', ([IO.Path]::GetFullPath($PackageDirectory)))
     if ($Version) { $arguments += @('--version', $Version) }
     if ($ExpectedUserSid) { $arguments += @('--expected-user-sid', $ExpectedUserSid) }

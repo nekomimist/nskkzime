@@ -1,12 +1,13 @@
 # 構成
 
-nskkzimeはWindows x64向けのTSF IME。SKK風の入力コアを各アプリのプロセスに読み込み、
+nskkzimeはWindows x64とWindows 11 ARM64向けのTSF IME。
+SKK風の入力コアを各アプリのプロセスに読み込み、
 zenzによる推論は別プロセスで行う。推論が止まっても辞書入力は続けられる。
 
 ## プロセス
 
 ```text
-各アプリ ── nskkzime_tsf.dll（x64／x86）
+各アプリ ── nskkzime_tsf.dll（x64／ARM64X／x86）
    ├─ ディスクキャッシュ: ローカル固定ディスク上の解析済み辞書を読み取り専用で共有
    ├─ ファイル＋ロックファイル＋名前付きイベント: ユーザー辞書の読み書きと同期
    ├─ 名前付きパイプ ─ nkkz-ime-server.exe（zenzの生成・採点）
@@ -21,7 +22,7 @@ CLI: nskkzime_config.exe、nskkzime_user_dictionary.exe、skk_trace.exe
 | `nkkz-ime-server` | 推論要求時にDLLが起動。無通信 `zenz-idle-seconds`（既定30分）で終了 | llama.cppでモデルを保持し、convert／scoreを1要求ずつ処理 |
 | `nskkzime_broker` | サインイン時（HKCU Run）と導入時に通常権限で起動して常駐 | Windows検索・Storeと設定が仮想化されたアプリには設定・辞書・学習・推論を中継。昇格アプリには設定と読み取り専用辞書を渡す |
 
-サーバーはDLLと同じ版のフォルダーにあるものを使う（x86 DLLからはx64版）。
+サーバーはDLLと同じ版のフォルダーにあるものを使う。x86 DLLもOSに合わせてx64版またはARM64版を使う。
 `zenz-server` を設定ファイルに書いた場合だけ、開発用の上書きとして別のサーバーを使う。
 
 ## ソースの構成
@@ -33,7 +34,7 @@ CLI: nskkzime_config.exe、nskkzime_user_dictionary.exe、skk_trace.exe
 | `src/server` | 推論プロトコル、推論の方針（生成・採点の判断）、zenzバックエンド |
 | `src/windows` | TSF、設定、辞書キャッシュ、学習・推論・brokerのIPC |
 | `src/tools` | CLI、GUI、broker・推論サーバー、入力検証アプリ |
-| `src/setup` | x64配布版の検証・導入・復旧を担うCLI |
+| `src/setup` | x64版とARM64版の検証・導入・復旧を担うCLI |
 | `third_party` | nlohmann/json、JIS X 0212対応表、skk-zenzのprompt/model、辞書の展開に使うtinf |
 
 ## 入力コアとTSF
@@ -175,7 +176,8 @@ brokerは通常権限で常駐し、コンテナーSIDとセッションごと�
 
 ## 主な制約
 
-- 通常の配布版はx64 Windows向け。zenzサーバーにはAVX2/FMA/F16C/BMI2が必要（`nskkzime_config --check-cpu` で確認）。
-- Windows 11 ARM64での構成と実機試験の範囲は[ARM64実験版](DEVELOPMENT.md#arm64実験版)を参照。
+- zenzサーバーにはx64版でAVX2/FMA/F16C/BMI2、ARM64版でArmv8-Aが必要。
+  `nskkzime_config --check-cpu` で確認できる。
+- Windows 11 ARM64での構成と実機試験の範囲は[ARM64版](DEVELOPMENT.md#arm64版)を参照。
 - 設定・辞書の変更は、利用するアプリを起動し直すと反映される（ファイルの監視はしない）。
 - UWPアプリの対応範囲は上記のAppContainerに限る。管理者として起動したアプリでの実入力は未検証。

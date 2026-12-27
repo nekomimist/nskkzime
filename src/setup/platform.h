@@ -6,7 +6,7 @@ fs::path program_root();
 fs::path executable_path();
 std::wstring user_sid();
 bool elevated();
-void assert_native_x64();
+void assert_native_platform();
 void assert_install_context();
 void protected_path(const fs::path& path);
 void protected_tree(const fs::path& root);

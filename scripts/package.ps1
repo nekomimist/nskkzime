@@ -6,21 +6,27 @@ param(
     [Parameter(ParameterSetName = 'Create')][string]$Output,
     [Parameter(Mandatory, ParameterSetName = 'Verify')][string]$Verify,
     [Parameter(Mandatory, ParameterSetName = 'Directory')][string]$VerifyDirectory,
-    [switch]$ExperimentalArm64
+    [switch]$ExperimentalArm64,
+    [switch]$Arm64
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repository = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if ($Arm64 -and $ExperimentalArm64) { throw 'Choose either release or experimental ARM64 packaging.' }
+$isArm = $Arm64 -or $ExperimentalArm64
+$format = if ($ExperimentalArm64) { 7 } elseif ($Arm64) { 9 } else { 8 }
+$installationProfile = if ($ExperimentalArm64) { 'arm64-experimental-v1' } elseif ($Arm64) { 'arm64-release' } else { 'x64-release' }
+$channel = if ($ExperimentalArm64) { 'experimental' } else { 'release' }
 $binaries = @('nskkzime_tsf.dll', 'nskkzime_settings.exe',
     'nskkzime_dictionary_gui.exe', 'nskkzime_config.exe', 'nskkzime_user_dictionary.exe', 'ime_probe.exe')
 $baseLicenses = @('licenses/nlohmann-MIT.txt', 'licenses/Unicode-3.0.txt')
 $zenzLicenses = @('licenses/skk-zenz-MIT.txt', 'licenses/llama-MIT.txt')
-if ($ExperimentalArm64) { Import-Module (Join-Path $PSScriptRoot 'arm64-package.psm1') -Force }
+if ($isArm) { Import-Module (Join-Path $PSScriptRoot 'arm64-package.psm1') -Force }
 function Get-Digest([byte[]]$Bytes) {
     [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
 }
 function Assert-PeArchitecture([byte[]]$Bytes, [string]$Name) {
-    if ($ExperimentalArm64) { $null = Get-NskkzimeArm64ImageMetadata $Bytes $Name; return }
+    if ($isArm) { $null = Get-NskkzimeArm64ImageMetadata $Bytes $Name; return }
     $x86 = $Name.StartsWith('bin/x86/')
     $label = if ($x86) { 'x86 PE32' } else { 'x64 PE32+' }
     if ($Bytes.Length -lt 64 -or [BitConverter]::ToUInt16($Bytes, 0) -ne 0x5a4d) { throw "PEではありません: $Name" }
@@ -35,7 +41,7 @@ function Assert-CompanionSource($HostMetadata, $CompanionMetadata) {
     }
 }
 function Get-BuildMetadata([byte[]]$Bytes, [string]$Name) {
-    if ($ExperimentalArm64) { return Get-NskkzimeArm64ImageMetadata $Bytes $Name }
+    if ($isArm) { return Get-NskkzimeArm64ImageMetadata $Bytes $Name }
     $companion = $Name.StartsWith('bin/x86/')
     # Parse the dedicated read-only PE data section. Never load/execute an image.
     $invalid = "ビルド情報が不正または不足しています: $Name"
@@ -91,7 +97,7 @@ function Get-BuildMetadata([byte[]]$Bytes, [string]$Name) {
     return $found
 }
 function Get-MetadataIdentity($Metadata) {
-    if ($ExperimentalArm64) { return Get-NskkzimeArm64MetadataIdentity $Metadata }
+    if ($isArm) { return Get-NskkzimeArm64MetadataIdentity $Metadata }
     # Compare values independently of JSON property order.
     $ordered = [ordered]@{}
     if ($Metadata -is [Collections.IDictionary]) {
@@ -112,11 +118,12 @@ function Get-PackageNames([bool]$WithZenz, [int]$Format = 8) {
     # Format 5 writes the user dictionary from the IME itself, without a helper.
     if ($Format -le 4) { $names += 'bin/nskkzime_dictionary_server.exe' }
     if ($Format -ge 6) { $names += 'LICENSE' }
-    if ($Format -in @(6,8)) { $names += 'tools/scoop.ps1' }
-    if ($Format -eq 8) { $names += 'bin/nskkzime_setup.exe' }
-    if ($Format -eq 7) {
+    if ($Format -in @(6,8,9)) { $names += 'tools/scoop.ps1' }
+    if ($Format -in @(8,9)) { $names += 'bin/nskkzime_setup.exe' }
+    if ($Format -in @(7,9)) {
         $names = @($names | Where-Object { $_ -cne 'bin/ime_probe.exe' }) +
-            @('bin/ime_probe-arm64.exe','tools/package-arm64x.ps1','tools/arm64-package.psm1','tools/install-arm64x.ps1')
+            @('bin/ime_probe-arm64.exe','tools/arm64-package.psm1')
+        if ($Format -eq 7) { $names += @('tools/package-arm64x.ps1','tools/install-arm64x.ps1') }
     }
     $names | Sort-Object -CaseSensitive
 }
@@ -124,14 +131,14 @@ function Test-PackageContents($Contents) {
     if (-not $Contents.ContainsKey('manifest.json')) { throw 'manifest.jsonがありません。' }
     if ($Contents['manifest.json'].Length -gt 1MB) { throw 'manifest.jsonが大きすぎます。' }
     $manifest = [Text.Encoding]::UTF8.GetString($Contents['manifest.json']) | ConvertFrom-Json
-    $formats = if ($ExperimentalArm64) { @(7) } else { @(1,2,3,4,5,6,8) }
+    $formats = if ($isArm) { @($format) } else { @(1,2,3,4,5,6,8) }
     if ($manifest.format_version -notin $formats -or $manifest.product -cne 'nskkzime' -or
-        $manifest.architecture -cne $(if($ExperimentalArm64){'arm64'}else{'x64'}) -or $manifest.configuration -cne 'Release' -or
+        $manifest.architecture -cne $(if($isArm){'arm64'}else{'x64'}) -or $manifest.configuration -cne 'Release' -or
         $manifest.variant -cnotin @('skk', 'zenz-cpu') -or
         ($manifest.format_version -ge 2 -and $manifest.variant -cne 'zenz-cpu')) {
         throw '未対応のパッケージ形式です。'
     }
-    if ($ExperimentalArm64 -and ($manifest.channel -cne 'experimental' -or $manifest.installation_profile -cne 'arm64-experimental-v1')) { throw 'Invalid ARM64 experimental package policy.' }
+    if ($isArm -and ($manifest.channel -cne $channel -or $manifest.installation_profile -cne $installationProfile)) { throw 'Invalid ARM64 package policy.' }
     if ($manifest.format_version -ge 6 -and
         ($manifest.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or $manifest.first_party_license -cne 'MIT')) {
         throw '公開用パッケージの版番号またはライセンスが不正です。'
@@ -157,12 +164,12 @@ function Test-PackageContents($Contents) {
         foreach ($name in $names | Where-Object { $_.StartsWith('bin/') }) {
             Assert-PeArchitecture $Contents[$name] $name
             $embedded = Get-BuildMetadata $Contents[$name] $name
-            $arch = if ($ExperimentalArm64) { Get-NskkzimeArm64MetadataGroup $name } elseif ($name.StartsWith('bin/x86/')) { 'x86' } else { 'x64' }
+            $arch = if ($isArm) { Get-NskkzimeArm64MetadataGroup $name } elseif ($name.StartsWith('bin/x86/')) { 'x86' } else { 'x64' }
             $identity = Get-MetadataIdentity $embedded
             if ($identities.ContainsKey($arch) -and $identities[$arch] -cne $identity) { throw '異なるビルドのバイナリーが混在しています。' }
             $identities[$arch] = $identity
         }
-        if ($ExperimentalArm64) {
+        if ($isArm) {
             $groups = @{}
             foreach ($name in $names | Where-Object { $_.StartsWith('bin/') }) {
                 $groups[(Get-NskkzimeArm64MetadataGroup $name)] = Get-BuildMetadata $Contents[$name] $name
@@ -174,7 +181,7 @@ function Test-PackageContents($Contents) {
             if ($manifest.binary_build_revision -cne $groups.native.source_revision) { throw 'ARM64 manifest build revision differs.' }
         } elseif ($identities.x64 -cne (Get-MetadataIdentity $manifest.binary_build_metadata) -or
             $manifest.binary_build_revision -cne $manifest.binary_build_metadata.source_revision) { throw 'マニフェストのビルド情報が一致しません。' }
-        if (-not $ExperimentalArm64 -and $manifest.format_version -ge 4) {
+        if (-not $isArm -and $manifest.format_version -ge 4) {
             if ($identities.x86 -cne (Get-MetadataIdentity $manifest.x86_build_metadata)) { throw 'マニフェストのビルド情報が一致しません。' }
             Assert-CompanionSource $manifest.binary_build_metadata $manifest.x86_build_metadata
         }
@@ -222,7 +229,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Directory') {
         if ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '再解析ポイントは検査できません。' }
     }
     # Installed folders of earlier versions remain verifiable for rollback.
-    $names = if ($ExperimentalArm64) { @(Get-PackageNames $true 7) + @('manifest.json') } else {
+    $names = if ($isArm) { @(Get-PackageNames $true $format) + @('manifest.json') } else {
         @(Get-PackageNames $true 4) + @(Get-PackageNames $true 5) + @(Get-PackageNames $true 6) + @(Get-PackageNames $true 8) + @('manifest.json') | Sort-Object -Unique -CaseSensitive
     }
     $contents = [Collections.Generic.Dictionary[string, byte[]]]::new([StringComparer]::Ordinal)
@@ -262,31 +269,34 @@ if ($PSCmdlet.ParameterSetName -eq 'Directory') {
     [pscustomobject]@{ Path = $path; Version = $manifest.version; Variant = $manifest.variant; Files = $manifest.files.Count;
         FormatVersion = $manifest.format_version; ManifestSHA256 = (Get-Digest $contents['manifest.json']);
         Paths = @($contents.Keys | Sort-Object -CaseSensitive); Architecture=$manifest.architecture;
-        Channel=$(if($ExperimentalArm64){'experimental'}else{'release'});
-        InstallationProfile=$(if($ExperimentalArm64){'arm64-experimental-v1'}else{'x64-release'}); Verified = $true }
+        Channel=$channel; InstallationProfile=$installationProfile; Verified = $true }
     return
 }
 if ($PSCmdlet.ParameterSetName -eq 'Verify') {
     $path = [IO.Path]::GetFullPath($Verify)
     $manifest = Read-Package $path
     [pscustomobject]@{ Path = $path; Version = $manifest.version; Variant = $manifest.variant; Files = $manifest.files.Count;
-        SHA256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant(); FormatVersion = $manifest.format_version; Verified = $true }
+        SHA256 = (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant(); FormatVersion = $manifest.format_version
+        Revision = $(if ($manifest.format_version -ge 4) { $manifest.binary_build_revision }); Verified = $true }
     return
 }
 if (-not $SourceDirectory) {
-    $SourceDirectory = Join-Path $repository $(if($ExperimentalArm64){'out/arm64x/Release'}else{'out/build/windows-x64-zenz/Release'})
+    $SourceDirectory = Join-Path $repository $(if($isArm){'out/arm64x/Release'}else{'out/build/windows-x64-zenz/Release'})
 }
 $source = [IO.Path]::GetFullPath($SourceDirectory)
 if ([IO.Path]::GetFileName($source) -cne 'Release') { throw 'Releaseディレクトリーを指定してください。' }
-$cachePath = if ($ExperimentalArm64) { Join-Path $repository 'out/build/windows-arm64-upstream-experimental/CMakeCache.txt' } else { Join-Path (Split-Path -Parent $source) 'CMakeCache.txt' }
+$cachePath = if ($isArm) { Join-Path $repository 'out/build/windows-arm64-upstream-experimental/CMakeCache.txt' } else { Join-Path (Split-Path -Parent $source) 'CMakeCache.txt' }
 $cacheBytes = [IO.File]::ReadAllBytes($cachePath)
 $cache = [Text.Encoding]::UTF8.GetString($cacheBytes)
-if (-not $ExperimentalArm64 -and $cache -match '(?m)^NSKKZIME_LLAMA_VARIANT:STRING=upstream-v0\.6\.0\r?$') { throw 'upstream llama.cppの実験用ビルドは配布できません。' }
-if ($cache -notmatch $(if($ExperimentalArm64){'(?m)^CMAKE_GENERATOR_PLATFORM:INTERNAL=ARM64\r?$'}else{'(?m)^CMAKE_GENERATOR_PLATFORM:INTERNAL=x64\r?$'})) { throw 'Unexpected build architecture.' }
+if (-not $isArm -and $cache -match '(?m)^NSKKZIME_LLAMA_VARIANT:STRING=upstream-v0\.6\.0\r?$') { throw 'upstream llama.cppの実験用ビルドは配布できません。' }
+if ($cache -notmatch $(if($isArm){'(?m)^CMAKE_GENERATOR_PLATFORM:INTERNAL=ARM64\r?$'}else{'(?m)^CMAKE_GENERATOR_PLATFORM:INTERNAL=x64\r?$'})) { throw 'Unexpected build architecture.' }
 if ($cache -notmatch '(?m)^NSKKZIME_WITH_ZENZ:BOOL=ON\r?$') { throw 'zenzを含まないテスト専用ビルドは配布できません。' }
 if ($cache -notmatch '(?m)^CMAKE_PROJECT_VERSION:STATIC=(?<version>[0-9]+\.[0-9]+\.[0-9]+)\r?$') { throw 'CMakeの版番号がありません。再構成・再ビルドしてください。' }
 $packageVersion = $Matches.version
-if (-not $Output) { $Output = Join-Path $repository $(if($ExperimentalArm64){"out/packages/nskkzime-v$packageVersion-windows-arm64-experimental.zip"}else{"out/packages/nskkzime-v$packageVersion-windows-x64.zip"}) }
+if (-not $Output) {
+    $suffix = if ($ExperimentalArm64) { 'arm64-experimental' } elseif ($Arm64) { 'arm64' } else { 'x64' }
+    $Output = Join-Path $repository "out/packages/nskkzime-v$packageVersion-windows-$suffix.zip"
+}
 $destination = [IO.Path]::GetFullPath($Output)
 $checksumPath = $destination + '.sha256'
 foreach ($path in @($destination, $checksumPath)) {
@@ -319,12 +329,14 @@ $sources['licenses/nlohmann-MIT.txt'] = Join-Path $repository 'third_party/nlohm
 $sources['licenses/Unicode-3.0.txt'] = Join-Path $repository 'third_party/unicode/LICENSE.txt'
 $sources['licenses/skk-zenz-MIT.txt'] = Join-Path $repository 'third_party/skk-zenz/LICENSE'
 $sources['licenses/llama-MIT.txt'] = Join-Path $repository 'third_party/llama.LICENSE'
-if ($ExperimentalArm64) {
+if ($isArm) {
     $null = $sources.Remove('bin/ime_probe.exe')
     $sources['bin/ime_probe-arm64.exe'] = Join-Path $source 'ime_probe-arm64.exe'
+    $sources['tools/arm64-package.psm1'] = Join-Path $PSScriptRoot 'arm64-package.psm1'
+}
+if ($ExperimentalArm64) {
     $sources['README.md'] = Join-Path $repository 'docs/ARM64_PACKAGE_README.md'
     $sources['tools/package-arm64x.ps1'] = Join-Path $PSScriptRoot 'package-arm64x.ps1'
-    $sources['tools/arm64-package.psm1'] = Join-Path $PSScriptRoot 'arm64-package.psm1'
     $sources['tools/install-arm64x.ps1'] = Join-Path $PSScriptRoot 'install-arm64x.ps1'
 }
 $payload = [ordered]@{}
@@ -332,7 +344,6 @@ $files = @()
 $buildMetadata = $null
 $x86Metadata = $null
 $armGroups = @{}
-$format = if($ExperimentalArm64){7}else{8}
 foreach ($name in @(Get-PackageNames $true $format)) {
     $path = $sources[$name]
     $bytes = [IO.File]::ReadAllBytes($path)
@@ -355,7 +366,7 @@ foreach ($name in @(Get-PackageNames $true $format)) {
         $record['imports'] = $imports
         $record['authenticode_status'] = (Get-AuthenticodeSignature -LiteralPath $path).Status.ToString()
         if ((Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $record.sha256) { throw "検査中にファイルが変更されました: $name" }
-        if ($ExperimentalArm64) {
+        if ($isArm) {
             $group = Get-NskkzimeArm64MetadataGroup $name
             if ($armGroups.ContainsKey($group) -and (Get-MetadataIdentity $armGroups[$group]) -cne (Get-MetadataIdentity $embedded)) { throw 'Mixed ARM64 build group.' }
             $armGroups[$group]=$embedded
@@ -370,7 +381,7 @@ foreach ($name in @(Get-PackageNames $true $format)) {
     $payload[$name] = $bytes
     $files += [pscustomobject]$record
 }
-if ($ExperimentalArm64) {
+if ($isArm) {
     Assert-NskkzimeArm64BuildSet $armGroups
     $buildMetadata=$armGroups.native; $x86Metadata=$armGroups.x86
     Import-Module (Join-Path $PSScriptRoot 'source-fingerprint.psm1') -Force
@@ -405,7 +416,7 @@ if ($LASTEXITCODE -ne 0) { throw 'ソースのGit revisionを取得できませ�
 $dirtyCode = $LASTEXITCODE
 if ($dirtyCode -notin @(0, 1)) { throw 'ソースの状態を取得できません。' }
 $manifest = [ordered]@{
-    format_version = $format; product = 'nskkzime'; version = $packageVersion; architecture = $(if($ExperimentalArm64){'arm64'}else{'x64'}); configuration = 'Release'
+    format_version = $format; product = 'nskkzime'; version = $packageVersion; architecture = $(if($isArm){'arm64'}else{'x64'}); configuration = 'Release'
     variant = 'zenz-cpu'
     source_revision_at_packaging = $revision.Trim(); tracked_source_changes = ($dirtyCode -eq 1)
     binary_build_revision = $buildMetadata.source_revision
@@ -420,8 +431,8 @@ $manifest = [ordered]@{
     includes_model = $false; includes_dictionary = $false; includes_user_settings = $false
     files = $files
 }
-if ($ExperimentalArm64) {
-    $manifest.channel='experimental'; $manifest.installation_profile='arm64-experimental-v1'
+if ($isArm) {
+    $manifest.channel=$channel; $manifest.installation_profile=$installationProfile
     $manifest.arm64x_build_metadata=$armGroups.arm64x; $manifest.probe_build_metadata=$armGroups.probe
     $manifest.cpu_requirement='zenz-arm64-armv8a-v1: Windows 11 ARM64; ARM64X TSF, native ARM64 services and x86 companion'
     $manifest.runtime_requirement='Microsoft Visual C++ v14 Redistributable: ARM64, x64/EC and x86; x64 Redistributable includes ARM64; at least the build toolset version'

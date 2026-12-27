@@ -42,7 +42,7 @@ $output = Join-Path $repository 'out/arm64x/Release'
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $repository 'out/build/windows-arm64x-ec/Release/nskkzime_tsf.dll') -Destination $output
 $services = Join-Path $repository 'out/build/windows-arm64-upstream-experimental/Release'
-foreach ($name in @('nkkz-ime-server','nskkzime_broker','nskkzime_config','nskkzime_settings','nskkzime_dictionary_gui','nskkzime_user_dictionary')) {
+foreach ($name in @('nkkz-ime-server','nskkzime_broker','nskkzime_config','nskkzime_settings','nskkzime_dictionary_gui','nskkzime_user_dictionary','nskkzime_setup')) {
     Copy-Item -LiteralPath (Join-Path $services "$name.exe") -Destination $output
 }
 Build-Preset 'arm64x-x64-host'

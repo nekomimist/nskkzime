@@ -11,6 +11,9 @@ permissions:
   contents: read
 
 jobs:
+  arm64:
+    uses: ./.github/workflows/arm64.yml
+
   build:
     runs-on: windows-2022
     timeout-minutes: 30
@@ -61,7 +64,6 @@ jobs:
             throw "Tag does not match the built version $($package.Version)."
           }
           .\scripts\package.ps1 -Verify $package.Path
-          .\scripts\write-scoop-manifest.ps1 -PackageArchive $package.Path -Output out/packages/nskkzime.json
       - name: Upload package and checksum
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -69,22 +71,52 @@ jobs:
           path: |
             out/packages/nskkzime-v*-windows-x64.zip
             out/packages/nskkzime-v*-windows-x64.zip.sha256
-            out/packages/nskkzime.json
+          if-no-files-found: error
+          retention-days: 7
+
+  scoop:
+    needs: [build, arm64]
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: windows-*-package
+          merge-multiple: true
+          path: out/packages
+      - name: Verify both checksums and generate a joint Scoop manifest
+        shell: pwsh
+        run: |
+          $x64 = Get-Item out/packages/*-windows-x64.zip
+          $arm = Get-Item out/packages/*-windows-arm64.zip
+          foreach ($zip in $x64, $arm) {
+            $hash = (Get-FileHash $zip.FullName).Hash.ToLowerInvariant()
+            if ((Get-Content -Raw -LiteralPath "$($zip.FullName).sha256").Trim() -cne "$hash  $($zip.Name)") { throw "Invalid checksum for $zip" }
+          }
+          .\scripts\write-scoop-manifest.ps1 -PackageArchive $x64.FullName -Arm64PackageArchive $arm.FullName -Output out/packages/nskkzime.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: scoop-manifest
+          path: out/packages/nskkzime.json
           if-no-files-found: error
           retention-days: 7
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
-    needs: build
+    needs: scoop
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - name: Download validated package
+      - name: Download validated packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: windows-x64-package
+          pattern: windows-*-package
+          merge-multiple: true
           path: release-files
       - name: Publish release
         env:
@@ -92,12 +124,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          cd release-files
+          for arch in x64 arm64; do
+            sha256sum --check "nskkzime-${RELEASE_TAG}-windows-${arch}.zip.sha256"
+          done
           cat > "$RUNNER_TEMP/release-notes.md" <<'NOTES'
-          Development-stage Windows x64 SKK-style IME with a CPU zenz server and x86 companion DLL.
+          SKK-style Japanese IME for Windows x64 and Windows 11 ARM64. Both packages include a native setup tool, CPU zenz server and x86 companion DLL. The ARM64 package uses ARM64X for native and emulated 64-bit applications.
 
-          Install and update use native setup and require administrator approval by the same user. Both x64 and x86 Visual C++ v14 Redistributables are required; PowerShell 7 is only needed for development. Model and SKK dictionary files are downloaded and configured separately. See the packaged README for installation, recovery, and complete removal.
+          Select the ZIP for your OS and run `bin\nskkzime_setup.exe --action Install`, or use `scoop install nekomimist/nskkzime` with the nekomimist and extras buckets. Unregister any experimental ARM64 installation with its original tools first.
+
+          Approve UAC as the same user. Install both x64 and x86 Visual C++ v14 Redistributables. The x64 redistributable includes ARM64 libraries. Model and SKK dictionary files are configured separately. See the packaged README for recovery and complete removal.
 
           Binaries are unsigned. SHA-256 checksums are provided beside the ZIP. Automated tests run on Windows; tests requiring the separate inference model are skipped in CI. Clean-machine interactive installation must be checked separately.
           NOTES
-          gh release create "$RELEASE_TAG" release-files/*.zip release-files/*.zip.sha256 \
+          gh release create "$RELEASE_TAG" nskkzime-"$RELEASE_TAG"-windows-{x64,arm64}.zip{,.sha256} \
             --verify-tag --title "nskkzime $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"

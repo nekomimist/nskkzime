@@ -12,7 +12,7 @@ int wmain(int argc, wchar_t** argv) {
     fs::path root;
     std::string action = "Status";
     try {
-        assert_native_x64();
+        assert_native_platform();
         fs::path package = executable_path().parent_path().parent_path();
         std::string version;
         std::wstring expected_sid;

@@ -100,16 +100,18 @@ bool package_directory(std::string_view relative) {
     return relative == "bin" || relative == "bin/x86" || relative == "tools" || relative == "licenses";
 }
 std::vector<std::string> package_names(int format) {
-    require((format >= 2 && format <= 6) || format == 8, "Unsupported x64 package format");
+    require((format >= 2 && format <= 6) || format == 8 || format == 9, "Unsupported package format");
     std::vector<std::string> names{"bin/nskkzime_tsf.dll", "bin/nskkzime_settings.exe", "bin/nskkzime_dictionary_gui.exe",
-        "bin/nskkzime_config.exe", "bin/nskkzime_user_dictionary.exe", "bin/ime_probe.exe", "bin/nkkz-ime-server.exe",
+        "bin/nskkzime_config.exe", "bin/nskkzime_user_dictionary.exe", "bin/nkkz-ime-server.exe",
         "licenses/nlohmann-MIT.txt", "licenses/Unicode-3.0.txt", "licenses/skk-zenz-MIT.txt", "licenses/llama-MIT.txt",
         "README.md", "tools/package.ps1", "tools/install.ps1", "tools/installation.psm1"};
     if (format >= 3) names.emplace_back("bin/nskkzime_broker.exe");
     if (format >= 4) { names.emplace_back("bin/x86/nskkzime_tsf.dll"); names.emplace_back("bin/x86/ime_probe.exe"); }
     if (format <= 4) names.emplace_back("bin/nskkzime_dictionary_server.exe");
     if (format >= 6) { names.emplace_back("LICENSE"); names.emplace_back("tools/scoop.ps1"); }
-    if (format == 8) names.emplace_back("bin/nskkzime_setup.exe");
+    names.emplace_back(format == 9 ? "bin/ime_probe-arm64.exe" : "bin/ime_probe.exe");
+    if (format >= 8) names.emplace_back("bin/nskkzime_setup.exe");
+    if (format == 9) names.emplace_back("tools/arm64-package.psm1");
     std::sort(names.begin(), names.end());
     return names;
 }
@@ -131,44 +133,116 @@ bool metadata_equal(const Json& left, const Json& right) {
     }
     return true;
 }
-Json metadata(const std::string& bytes, const std::string& name) {
+// AA64 is also used for ordinary ARM64 DLLs. Require both the hybrid metadata
+// and the ARM64X dynamic relocation table, as in arm64-package.psm1.
+void check_arm64x(const std::string& bytes, size_t pe, size_t table, size_t count) {
+    const auto opt = pe + 24;
+    auto u32 = [&](size_t offset) { return number(bytes, offset, 4); };
+    auto u64 = [&](size_t offset) { return u32(offset) | (static_cast<uint64_t>(u32(offset + 4)) << 32); };
+    auto map_rva = [&](uint64_t rva, size_t length) {
+        size_t result = 0;
+        for (size_t i = 0; i < count; ++i) {
+            const auto section = table + i * 40;
+            const auto start = u32(section + 12);
+            if (rva < start || rva - start + length > u32(section + 16)) continue;
+            require(!result, "Ambiguous ARM64X RVA");
+            result = static_cast<size_t>(u32(section + 20) + rva - start);
+        }
+        require(result != 0, "Invalid ARM64X RVA");
+        return result;
+    };
+    require(table - opt >= 200 && u32(opt + 108) >= 11, "Missing ARM64X load configuration");
+    const auto size = u32(opt + 196);
+    const auto load = map_rva(u32(opt + 192), size);
+    require(size >= 232 && u32(load) >= 232 && u32(load) <= size, "Invalid ARM64X load configuration");
+    const auto base = u64(opt + 24), hybrid = u64(load + 200);
+    require(hybrid >= base && hybrid - base <= UINT32_MAX && u32(map_rva(hybrid - base, 4)) == 2, "Invalid hybrid metadata");
+    const auto index = number(bytes, load + 228, 2);
+    require(index && index <= count, "Invalid ARM64X relocation section");
+    const auto section = table + (index - 1) * 40;
+    const size_t offset = u32(load + 224), available = u32(section + 16);
+    require(offset + 8 <= available, "Truncated ARM64X relocation table");
+    const auto reloc = u32(section + 20) + offset;
+    const auto end = reloc + 8 + u32(reloc + 4);
+    require(u32(reloc) == 1 && end <= u32(section + 20) + available, "Invalid ARM64X relocation table");
+    bool found = false;
+    for (size_t cursor = reloc + 8; cursor < end;) {
+        require(end - cursor >= 12, "Truncated relocation record");
+        const auto length = u32(cursor + 8);
+        require(length <= end - cursor - 12, "Truncated relocation data");
+        if (u64(cursor) == 6 && length) found = true;
+        cursor += 12 + length;
+    }
+    require(found, "Missing ARM64X relocations");
+}
+void check_arm_backend(const Json& info) {
+    const auto& backend = info.at("llama_backend");
+    require(info.at("llama_revision") == "8345f333951c661d166b00e6f9362e553768f292" &&
+        backend.is_object() && backend.size() == 5 && matches(backend.at("compiler"), "Clang [0-9]+\\.[0-9]+\\.[0-9]+") &&
+        backend.at("configuration") == "Release" && backend.at("cpu_contract") == "zenz-arm64-armv8a-v1" &&
+        matches(backend.at("cmake_cache_sha256"), "[a-f0-9]{64}"), "Invalid ARM64 backend");
+    const auto& libraries = backend.at("libraries_sha256");
+    require(libraries.is_object() && libraries.size() == 4, "Invalid ARM64 library inventory");
+    for (const auto* key : {"llama", "ggml", "ggml-base", "ggml-cpu"})
+        require(matches(libraries.at(key), "[a-f0-9]{64}"), "Invalid ARM64 library hash");
+}
+Json metadata(const std::string& bytes, const std::string& name, bool arm) {
     const bool x86 = name.starts_with("bin/x86/");
+    const bool hybrid = arm && name == "bin/nskkzime_tsf.dll";
+    const bool probe = arm && name == "bin/ime_probe-arm64.exe";
+    const bool service = !x86 && !hybrid && !probe;
     require(number(bytes, 0, 2) == 0x5a4d, "Invalid DOS image: " + name);
     const auto pe = static_cast<size_t>(number(bytes, 60, 4));
-    require(number(bytes, pe, 4) == 0x4550 && number(bytes, pe + 4, 2) == (x86 ? 0x14cu : 0x8664u) &&
+    require(number(bytes, pe, 4) == 0x4550 && number(bytes, pe + 4, 2) == (x86 ? 0x14cu : arm ? 0xaa64u : 0x8664u) &&
         number(bytes, pe + 24, 2) == (x86 ? 0x10bu : 0x20bu), "Wrong PE architecture: " + name);
     const auto count = number(bytes, pe + 6, 2);
     const auto table = pe + 24 + number(bytes, pe + 20, 2);
     require(count >= 1 && count <= 96 && table <= bytes.size() && count * 40 <= bytes.size() - table, "Invalid PE sections");
-    Json found;
+    Json records = Json::object();
+    bool has_section = false;
     for (size_t i = 0; i < count; ++i) {
         const auto section = table + i * 40;
-        if (bytes.substr(section, 8) != std::string(".nskkz\0\0", 8)) continue;
-        require(found.is_null(), "Duplicate build metadata section");
         const auto size = static_cast<size_t>(number(bytes, section + 16, 4));
         const auto offset = static_cast<size_t>(number(bytes, section + 20, 4));
-        require(size >= 2 && size <= 8192 && offset >= table + count * 40 && offset <= bytes.size() && size <= bytes.size() - offset &&
+        require(!arm || !size || (offset >= table + count * 40 && offset <= bytes.size() && size <= bytes.size() - offset), "Invalid PE section");
+        if (bytes.substr(section, 8) != std::string(".nskkz\0\0", 8)) continue;
+        require(!has_section && size >= 2 && size <= (arm ? 16384u : 8192u) &&
+            offset >= table + count * 40 && offset <= bytes.size() && size <= bytes.size() - offset &&
             (number(bytes, section + 36, 4) & 0xe0000000u) == 0x40000000u, "Invalid build metadata section");
-        const auto end = bytes.find('\0', offset);
-        require(end != std::string::npos && end > offset + 1 && end < offset + size && end - offset <= 4096, "Invalid build metadata length");
-        found = parse_json(bytes.substr(offset, end - offset));
+        has_section = true;
+        for (size_t cursor = offset; cursor < offset + size;) {
+            if (!bytes[cursor]) { ++cursor; continue; }
+            const auto end = bytes.find('\0', cursor);
+            require(end != std::string::npos && end < offset + size && end - cursor <= 4096, "Invalid build metadata length");
+            auto record = parse_json(bytes.substr(cursor, end - cursor));
+            const auto variant = record.at("variant").get<std::string>();
+            require(!records.contains(variant), "Duplicate build metadata variant");
+            records[variant] = std::move(record);
+            cursor = end + 1;
+        }
     }
+    if (hybrid) check_arm64x(bytes, pe, table, count);
+    require(records.size() == (hybrid ? 2u : 1u), "Missing or extra build metadata");
+    if (hybrid) require(records.contains("arm64x-native") && records.contains("arm64x-ec"), "Missing ARM64X view");
+    else require(records.contains(x86 ? "x86-companion" : probe ? "arm64x-native" : "zenz-cpu"), "Wrong binary variant");
     const std::vector<std::string> fields{"format_version", "source_revision", "source_sha256", "source_modified", "configuration", "compiler",
         "variant", "cmake_cache_sha256", "llama_revision", "llama_source_sha256", "binary"};
-    require(found.is_object() && found.size() == fields.size(), "Missing build metadata");
-    for (const auto& key : fields) require(found.contains(key), "Missing metadata property: " + key);
-    require(found["format_version"].is_number_integer() && found["format_version"] == 1 &&
-        matches(found["source_revision"], "([a-f0-9]{40}|[a-f0-9]{64})") && matches(found["source_sha256"], "[a-f0-9]{64}") &&
-        matches(found["cmake_cache_sha256"], "[a-f0-9]{64}") && found["source_modified"].is_boolean() && found["configuration"] == "Release" &&
-        matches(found["compiler"], "MSVC [0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?") &&
-        found["variant"] == (x86 ? "x86-companion" : "zenz-cpu") && found["binary"] == utf8(fs::path(wide(name)).filename().native()), "Invalid build metadata");
-    require(x86 ? (found["llama_revision"].is_null() && found["llama_source_sha256"].is_null()) :
-        (matches(found["llama_revision"], "[a-f0-9]{40}") && matches(found["llama_source_sha256"], "[a-f0-9]{64}")), "Invalid backend provenance");
-    found.erase("binary");
-    return found;
+    for (auto& found : records) {
+        require(found.is_object() && found.size() == fields.size() + (arm && service ? 1 : 0), "Missing build metadata");
+        for (const auto& key : fields) require(found.contains(key), "Missing metadata property: " + key);
+        require(found["format_version"].is_number_integer() && found["format_version"] == 1 &&
+            matches(found["source_revision"], "([a-f0-9]{40}|[a-f0-9]{64})") && matches(found["source_sha256"], "[a-f0-9]{64}") &&
+            matches(found["cmake_cache_sha256"], "[a-f0-9]{64}") && found["source_modified"].is_boolean() && found["configuration"] == "Release" &&
+            matches(found["compiler"], "MSVC [0-9]+\\.[0-9]+\\.[0-9]+(\\.[0-9]+)?") &&
+            found["binary"] == utf8(fs::path(wide(name)).filename().native()), "Invalid build metadata");
+        require(!service ? (found["llama_revision"].is_null() && found["llama_source_sha256"].is_null()) :
+            (matches(found["llama_revision"], "[a-f0-9]{40}") && matches(found["llama_source_sha256"], "[a-f0-9]{64}")), "Invalid backend provenance");
+        if (arm && service) check_arm_backend(found);
+        found.erase("binary");
+    }
+    return hybrid ? records : records.begin().value();
 }
-}
-Bundle verify_package(const fs::path& directory) {
+Bundle verify_release(const fs::path& directory, bool arm) {
     Bundle bundle;
     bundle.directory = fs::absolute(directory).lexically_normal();
     no_reparse(bundle.directory);
@@ -177,8 +251,11 @@ Bundle verify_package(const fs::path& directory) {
     require(manifest.at("format_version").is_number_integer(), "Invalid format version");
     bundle.format = manifest.at("format_version").get<int>();
     bundle.files = package_names(bundle.format);
-    require(manifest.at("product") == "nskkzime" && manifest.at("architecture") == "x64" && manifest.at("variant") == "zenz-cpu" &&
-        manifest.at("configuration") == "Release", "Not an x64 release package");
+    require((bundle.format == 9) == arm && manifest.at("product") == "nskkzime" &&
+        manifest.at("architecture") == (arm ? "arm64" : "x64") && manifest.at("variant") == "zenz-cpu" &&
+        manifest.at("configuration") == "Release", "Wrong release architecture or format");
+    if (arm) require(manifest.at("channel") == "release" && manifest.at("installation_profile") == "arm64-release",
+        "Invalid ARM64 release policy");
     if (bundle.format >= 6) require(matches(manifest.at("version"), "[0-9]+\\.[0-9]+\\.[0-9]+") && manifest.at("first_party_license") == "MIT", "Invalid release identity");
     auto expected = std::set<std::string>(bundle.files.begin(), bundle.files.end());
     expected.insert("manifest.json");
@@ -195,8 +272,9 @@ Bundle verify_package(const fs::path& directory) {
         require(total <= 256 * 1024 * 1024, "Package size limit exceeded");
         require(entry.at("size").is_number_integer() && entry.at("size") == bytes.size() && entry.at("sha256") == sha256(bytes), "File hash or size mismatch: " + name);
         if (name.starts_with("bin/") && (bundle.format >= 4 || manifest.contains("binary_build_metadata"))) {
-            const auto info = metadata(bytes, name);
-            const std::string group = name.starts_with("bin/x86/") ? "x86" : "x64";
+            const auto info = metadata(bytes, name, arm);
+            const std::string group = name.starts_with("bin/x86/") ? "x86" :
+                arm && name == "bin/nskkzime_tsf.dll" ? "arm64x" : arm && name == "bin/ime_probe-arm64.exe" ? "probe" : "native";
             require(!identities.contains(group) || metadata_equal(identities[group], info), "Mixed binary builds");
             identities[group] = info;
         }
@@ -208,16 +286,37 @@ Bundle verify_package(const fs::path& directory) {
         else require(item.is_regular_file() && expected.contains(relative), "Unexpected package file: " + relative);
     }
     if (!identities.empty()) {
-        require(metadata_equal(identities.at("x64"), manifest.at("binary_build_metadata")) &&
-            manifest.at("binary_build_revision") == identities.at("x64").at("source_revision"), "Manifest build metadata mismatch");
+        const auto& primary = identities.at("native");
+        require(metadata_equal(primary, manifest.at("binary_build_metadata")) &&
+            manifest.at("binary_build_revision") == primary.at("source_revision"), "Manifest build metadata mismatch");
+        auto check_source = [&](const Json& info) {
+            for (const auto* key : {"source_revision", "source_sha256", "source_modified", "configuration", "compiler"})
+                require(primary.at(key) == info.at(key), "Companion source mismatch");
+        };
         if (bundle.format >= 4) {
             require(metadata_equal(identities.at("x86"), manifest.at("x86_build_metadata")), "Companion metadata mismatch");
-            for (const auto* key : {"source_revision", "source_sha256", "source_modified", "configuration", "compiler"})
-                require(identities.at("x64").at(key) == identities.at("x86").at(key), "Companion source mismatch");
+            check_source(identities.at("x86"));
+        }
+        if (arm) {
+            const auto& views = identities.at("arm64x");
+            require(metadata_equal(views, manifest.at("arm64x_build_metadata")) &&
+                metadata_equal(identities.at("probe"), manifest.at("probe_build_metadata")) &&
+                metadata_equal(identities.at("probe"), views.at("arm64x-native")), "ARM64X metadata mismatch");
+            for (const auto& view : views) check_source(view);
         }
     }
     bundle.files.emplace_back("manifest.json");
     bundle.version = sha256(manifest_bytes);
     return bundle;
+}
+}
+Bundle verify_arm64_package(const fs::path& directory) { return verify_release(directory, true); }
+Bundle verify_x64_package(const fs::path& directory) { return verify_release(directory, false); }
+Bundle verify_package(const fs::path& directory) {
+#if defined(_M_ARM64)
+    return verify_arm64_package(directory);
+#else
+    return verify_x64_package(directory);
+#endif
 }
 }

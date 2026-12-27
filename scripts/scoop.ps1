@@ -7,16 +7,22 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT -or
-    [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne [Runtime.InteropServices.Architecture]::X64) {
-    throw 'nskkzime requires Windows x64.'
-}
+if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'nskkzime requires Windows.' }
 $directory = [IO.Path]::GetFullPath($PackageDirectory)
 $installer = Join-Path $directory 'bin/nskkzime_setup.exe'
 if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Installer not found: $installer" }
 $manifest=Get-Content -LiteralPath (Join-Path $directory 'manifest.json') -Raw | ConvertFrom-Json
-if ($manifest.format_version -ne 8 -or $manifest.architecture -cne 'x64' -or $manifest.variant -cne 'zenz-cpu') {
-    throw 'Scoop requires an x64 release package; experimental ARM64 packages are not supported.'
+# Match Scoop's ARM64 detection even in an emulated PowerShell. Native setup
+# also checks the real machine type before making changes or requesting UAC.
+$arm = ${env:ProgramFiles(Arm)} -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
+$valid = if ($arm) {
+    $manifest.format_version -eq 9 -and $manifest.architecture -ceq 'arm64' -and
+        $manifest.channel -ceq 'release' -and $manifest.installation_profile -ceq 'arm64-release'
+} else {
+    $manifest.format_version -eq 8 -and $manifest.architecture -ceq 'x64'
+}
+if (-not $valid -or $manifest.variant -cne 'zenz-cpu') {
+    throw 'Scoop requires the native x64 or ARM64 release package for this system.'
 }
 # Start-Process joins ArgumentList into one Windows command line. File paths
 # cannot contain double quotes; quote each path to preserve spaces and Unicode.

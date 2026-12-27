@@ -1,5 +1,6 @@
 #include "platform.h"
 #include <shellapi.h>
+#include <cstring>
 #include <iostream>
 #include <memory>
 #include <utility>
@@ -47,7 +48,7 @@ Bundle fixture(const fs::path& path, int format, const std::string& label) {
         manifest["files"].push_back({{"path", name}, {"size", bytes.size()}, {"sha256", sha256(bytes)}});
     }
     write_new(path / L"manifest.json", manifest.dump());
-    return verify_package(path);
+    return verify_x64_package(path);
 }
 void rehash(const fs::path& path, const std::string& name) {
     auto manifest = parse_json(read_file(path / L"manifest.json"));
@@ -77,6 +78,48 @@ void startup_command_test(const fs::path& root) {
     win_check(GetExitCodeProcess(process.value, &code), "Read startup child result");
     check(code == 23, "Startup command launched the wrong child or lost its arguments");
 }
+void arm64_release_test(const fs::path& root, const fs::path& source) {
+    fs::create_directory(root);
+    fails([&] { verify_x64_package(source); });
+    fs::path native, x86, startup;
+    Installation install(root, {
+        [&](bool companion) { return companion ? x86 : native; },
+        [&](const fs::path& dll, bool remove) {
+            (dll.parent_path().filename() == L"x86" ? x86 : native) = remove ? fs::path{} : dll;
+        },
+        [&](const fs::path& broker) { startup = broker; }}, verify_arm64_package);
+    const auto first = install.stage(source);
+    install.transition(first.version);
+    check(first.format == 9 && same_path(native, first.dll()) && same_path(x86, first.x86()) &&
+        same_path(startup, first.broker()), "ARM64 release registration");
+    const auto copy = root / L"update";
+    fs::copy(source, copy, fs::copy_options::recursive);
+    const auto readme = copy / L"README.md";
+    replace_file(readme, read_file(readme) + "\nUpdate fixture\n");
+    rehash(copy, "README.md");
+    const auto second = install.stage(copy);
+    install.transition(second.version);
+    check(same_path(native, second.dll()) && same_path(x86, second.x86()), "ARM64 release update");
+    install.transition(first.version);
+    check(same_path(native, first.dll()) && same_path(startup, first.broker()), "ARM64 rollback");
+    install.transition({});
+    check(native.empty() && x86.empty() && startup.empty(), "ARM64 unregister");
+    auto manifest = parse_json(read_file(copy / L"manifest.json"));
+    manifest["channel"] = "experimental";
+    replace_file(copy / L"manifest.json", manifest.dump());
+    fails([&] { install.stage(copy); }, "policy");
+    manifest["channel"] = "release";
+    replace_file(copy / L"manifest.json", manifest.dump());
+    auto dll = read_file(copy / L"bin/nskkzime_tsf.dll");
+    DWORD pe = 0;
+    std::memcpy(&pe, dll.data() + offsetof(IMAGE_DOS_HEADER, e_lfanew), sizeof(pe));
+    const auto directory = pe + offsetof(IMAGE_NT_HEADERS64, OptionalHeader) + offsetof(IMAGE_OPTIONAL_HEADER64, DataDirectory)
+        + IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG * sizeof(IMAGE_DATA_DIRECTORY);
+    dll.replace(directory, sizeof(IMAGE_DATA_DIRECTORY), sizeof(IMAGE_DATA_DIRECTORY), '\0');
+    replace_file(copy / L"bin/nskkzime_tsf.dll", dll);
+    rehash(copy, "bin/nskkzime_tsf.dll");
+    fails([&] { install.stage(copy); }, "ARM64X");
+}
 void retention_test(const fs::path& root) {
     fs::create_directory(root);
     fs::path native, x86, startup;
@@ -87,7 +130,7 @@ void retention_test(const fs::path& root) {
             if (!remove && std::exchange(fail_registration, false)) throw std::runtime_error("injected registration failure");
             (dll.parent_path().filename() == L"x86" ? x86 : native) = remove ? fs::path{} : dll;
         },
-        [&](const fs::path& broker) { startup = broker; }});
+        [&](const fs::path& broker) { startup = broker; }}, verify_x64_package);
 
     auto source = [&](char id, int format = 8) {
         return fixture(root / std::string(1, id), format, std::string(1, id)).directory;
@@ -180,6 +223,12 @@ int wmain(int argc, wchar_t** argv) {
     // All filesystem changes stay in this uniquely named CTest working directory.
     const auto root = fs::absolute(fs::path("native-setup-test-" + unique_suffix()));
     try {
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--arm64-package") {
+            arm64_release_test(root, argv[2]);
+            no_reparse(root); fs::remove_all(root);
+            std::cout << "PASS ARM64 release, update, rollback, unregister and invalid package rejection\n";
+            return 0;
+        }
         startup_command_test(root);
         for (const bool x86_view : {false, true}) {
             const auto registrar = registrar_path(x86_view);
@@ -194,6 +243,7 @@ int wmain(int argc, wchar_t** argv) {
         fs::create_directory(root);
         const auto source = root / L"package 日本語 space";
         auto a = fixture(source, 8, "A");
+        fails([&] { verify_arm64_package(source); });
         const auto legacy = fixture(root / L"legacy", 5, "legacy");
         const auto old_release = fixture(root / L"legacy6", 6, "release");
         const auto oldest = fixture(root / L"legacy2", 2, "oldest");
@@ -204,22 +254,22 @@ int wmain(int argc, wchar_t** argv) {
         fails([] { (void)parse_json(std::string("{\"x\":\"") + '\xff' + "\"}"); });
         const auto manifest_bytes = read_file(source / L"manifest.json");
         auto manifest = parse_json(manifest_bytes); manifest["format_version"] = 8.0;
-        replace_file(source / L"manifest.json", manifest.dump()); fails([&] { verify_package(source); });
+        replace_file(source / L"manifest.json", manifest.dump()); fails([&] { verify_x64_package(source); });
         replace_file(source / L"manifest.json", manifest_bytes);
         manifest = parse_json(manifest_bytes); manifest["binary_build_metadata"]["format_version"] = 1.0;
-        replace_file(source / L"manifest.json", manifest.dump()); fails([&] { verify_package(source); }, "metadata mismatch");
+        replace_file(source / L"manifest.json", manifest.dump()); fails([&] { verify_x64_package(source); }, "metadata mismatch");
         replace_file(source / L"manifest.json", manifest_bytes);
-        write_new(source / L"extra", "x"); fails([&] { verify_package(source); }, "Unexpected"); fs::remove(source / L"extra");
-        replace_file(source / L"README.md", "tampered"); fails([&] { verify_package(source); }, "mismatch");
+        write_new(source / L"extra", "x"); fails([&] { verify_x64_package(source); }, "Unexpected"); fs::remove(source / L"extra");
+        replace_file(source / L"README.md", "tampered"); fails([&] { verify_x64_package(source); }, "mismatch");
         replace_file(source / L"README.md", "A");
         const auto original_image = read_file(source / L"bin/nskkzime_setup.exe");
         auto bad_image = original_image; bad_image[68] = char(0x4c); bad_image[69] = 1;
         replace_file(source / L"bin/nskkzime_setup.exe", bad_image); rehash(source, "bin/nskkzime_setup.exe");
-        fails([&] { verify_package(source); }, "architecture");
+        fails([&] { verify_x64_package(source); }, "architecture");
         replace_file(source / L"bin/nskkzime_setup.exe", original_image); replace_file(source / L"manifest.json", manifest_bytes);
         bad_image = original_image; bad_image[348] = '\xff'; bad_image[349] = '\xff'; bad_image[350] = '\xff'; bad_image[351] = '\x7f';
         replace_file(source / L"bin/nskkzime_setup.exe", bad_image); rehash(source, "bin/nskkzime_setup.exe");
-        fails([&] { verify_package(source); }, "metadata section");
+        fails([&] { verify_x64_package(source); }, "metadata section");
         replace_file(source / L"bin/nskkzime_setup.exe", original_image); replace_file(source / L"manifest.json", manifest_bytes);
         fails([&] { protected_path(root); }); // A user's writable directory is never a production root.
         const std::vector<std::wstring> arguments{L"", L"日本語 space", L"C:\\space dir\\", L"quote\"slash\\", L"--action"};
@@ -242,7 +292,7 @@ int wmain(int argc, wchar_t** argv) {
                 (companion ? x86 : native) = remove ? fs::path{} : dll;
             },
             [&](const fs::path& broker) { fault("startup"); startup = broker; }};
-        Installation install(managed_root, backend);
+        Installation install(managed_root, backend, verify_x64_package);
         a = install.stage(source);
         install.transition(a.version);
         check(same_path(native, a.dll()) && same_path(x86, a.x86()) && same_path(startup, a.broker()), "Initial installation");

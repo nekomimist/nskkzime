@@ -57,7 +57,10 @@ $Fixture = Join-Path $BuildDirectory ('scoop-process space-' + [Guid]::NewGuid()
 $package = Join-Path $Fixture 'package'
 [IO.Directory]::CreateDirectory((Join-Path $package 'bin')) | Out-Null
 [IO.File]::WriteAllText((Join-Path $package 'bin/nskkzime_setup.exe'), 'Fixture: must never execute.')
-@{format_version=8;architecture='x64';variant='zenz-cpu'} | ConvertTo-Json |
+$identity = if (${env:ProgramFiles(Arm)} -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') {
+    @{format_version=9;architecture='arm64';variant='zenz-cpu';channel='release';installation_profile='arm64-release'}
+} else { @{format_version=8;architecture='x64';variant='zenz-cpu'} }
+$identity | ConvertTo-Json |
     Set-Content -LiteralPath (Join-Path $package 'manifest.json')
 $wrapper = $null
 $broker = $null

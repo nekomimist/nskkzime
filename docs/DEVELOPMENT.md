@@ -31,6 +31,7 @@ brokerの接続先は設定ファイルのパスで決まる。推論サーバ�
 | 配布 | `package`（梱包と両検証器の比較）, `native_setup`（登録は模擬。旧版・更新・復旧・解除）, `installation`（PowerShellの状態遷移）, `scoop` / `scoop_windows_powershell`（EXE起動は模擬） |
 
 `native_setup` は一時フォルダーと模擬の登録処理でx64版の導入を検証する。
+ARM64版は同じテストプログラムに `--arm64-package <展開先>` を渡し、配布用ファイルで検証する。
 UACの承認、実際のIME登録、旧版からの更新、EDRでの実行は実機で確認する。
 
 デスクトップ用のTSFテストは通常プロセスで実行する。実アプリでのキー配送や描画は「手元での確認」の検証アプリで試す。
@@ -77,31 +78,33 @@ brokerの記録は `diagnostics/` または `saved-diagnostics/` に残る。CI�
 skk_trace.exe --dict 'C:\辞書\SKK-JISYO.L' 'Kanji<Space><Enter>'
 ```
 
-## x64版の梱包と導入
+## 配布用の梱包と導入
 
 管理者のPowerShell 7で `scripts/register-dev.ps1` を実行すると、手元のReleaseを梱包して導入できる。
-配布用のZIPとScoop用の定義を作る場合は、次のコマンドを実行する。
+配布用のZIPとScoop用の定義を作る場合は、同じコミットからx64版と[ARM64版](#arm64版)をビルドする。
 
 ```powershell
 $package = .\scripts\package.ps1
 .\scripts\package.ps1 -Verify $package.Path
-.\scripts\write-scoop-manifest.ps1 -PackageArchive $package.Path -Output out/packages/nskkzime.json
+$arm = .\scripts\package.ps1 -Arm64
+.\scripts\package.ps1 -Arm64 -Verify $arm.Path
+.\scripts\write-scoop-manifest.ps1 -PackageArchive $package.Path -Arm64PackageArchive $arm.Path -Output out/packages/nskkzime.json
 ```
 
-既定の出力は `out/packages/nskkzime-v<版番号>-windows-x64.zip` と `.zip.sha256`。
+既定の出力は `out/packages/nskkzime-v<版番号>-windows-<x64またはarm64>.zip` と `.zip.sha256`。
 版番号は `CMakeLists.txt` の `project(... VERSION ...)` で管理する。梱包時にCMakeキャッシュとバイナリーのビルド情報を照合する。
 既存のZIPとチェックサムは上書きしない。別名で作成するときは `package.ps1 -Output` で指定する。
 展開後の導入・更新・復旧には、同梱の `bin/nskkzime_setup.exe` を使う。[配布版の手順](PACKAGE_README.md#導入更新解除)
 
-## ARM64実験版
+## ARM64版
 
 Windows 11 ARM64向けに、ARM64XのTSF DLLとARM64の推論サーバー・brokerを組み合わせる。
-32bitアプリ用のDLLは `x86/` に置く。一般公開するx64版やScoopとは別に梱包する。
+32bitアプリ用のDLLは `x86/` に置く。通常版は形式9のZIPに専用セットアップEXEとScoop用のスクリプトを同梱する。
 
 ### ビルドと未登録試験
 
 x64の開発PCでVisual Studio 2022 17.11以降を使う。MSVCのARM64・ARM64ECツールとClangCLを追加する。
-推論にはzenzのtokenizer差分を適用したllama.cppを使う。[依存元とパッチ](../third_party/README.md#upstream-llamacpp-experiment)
+推論にはzenzのtokenizer差分を適用したllama.cppを使う。[依存元とパッチ](../third_party/README.md#arm64-llamacpp-backend)
 
 ```powershell
 .\scripts\prepare-zenz.ps1 -UpstreamExperimental
@@ -129,8 +132,9 @@ IMEを登録せずにARM64・x64・ARM64EC・x86の各ホストでDLLを読み�
 ```
 
 中断時や解除に失敗したときは、同じユーザーの管理者権限で `-Action Recover` と同じ `-Name` を指定する。
-実験版のZIPを作るには開発PCで `.\scripts\package-arm64x.ps1` を使う。
-導入前の検査、更新、復旧、解除は[ARM64パッケージの手順](ARM64_PACKAGE_README.md)を参照。
+通常版の導入・更新・復旧・解除は[配布版の手順](PACKAGE_README.md)を参照。
+旧実験版（形式7）を検証する場合に限り、`.\scripts\package-arm64x.ps1` と
+[実験版の手順](ARM64_PACKAGE_README.md)を使う。
 
 2026年10月のSurface実機試験では、4種類のホストでの推論付き入力、Edgeでの手入力、実験版の導入・更新・復旧・解除を確認した。
 サインイン時のbroker起動と、未登録のbrokerのスリープ復帰も確認した。
@@ -138,13 +142,14 @@ IMEを登録せずにARM64・x64・ARM64EC・x86の各ホストでDLLを読み�
 
 ## 公開
 
-GitHub Actionsは `main` へのpushとpull requestでx64・x86のReleaseをビルドする。
-Windows 2022でテストを実行し、パッケージを検査する。ZIP、チェックサム、Scoop用の定義をartifactに保存する。
+GitHub Actionsは `main` へのpushとpull requestでx64版とARM64版をビルドする。両版ともx86用DLLを含む。
+Windows 2022でx64版を検証する。Windows 11 ARM64でARM64版をテストし、セットアップを検査する。
+両版のZIP、チェックサム、共通のScoop用定義をartifactに保存する。
 CIではモデルを取得しないため、実モデルを使うテストはスキップする。
 
 公開するときは `CMakeLists.txt` の版番号を更新してコミットし、同じ版の `v<版番号>` タグをpushする。
 ビルド・テスト・検査が成功し、タグとビルドの版番号が一致した場合だけ、通常のGitHub Releaseを
-作成してZIPとチェックサムを添付する。モデル・SKK辞書・個人の設定・学習データは公開しない。
+作成して両版のZIPとチェックサムを添付する。モデル・SKK辞書・個人の設定・学習データは公開しない。
 
 Scoop bucketの `nskkzime.json` は、このReleaseのZIPとチェックサムを参照する。
 bucketの既存の自動更新に通常リリースを追従させる。

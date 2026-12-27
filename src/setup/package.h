@@ -39,4 +39,7 @@ struct Bundle {
     fs::path broker() const { return format >= 3 ? directory / L"bin/nskkzime_broker.exe" : fs::path{}; }
 };
 Bundle verify_package(const fs::path& directory);
+// Tests can validate either release without loading its images.
+Bundle verify_x64_package(const fs::path& directory);
+Bundle verify_arm64_package(const fs::path& directory);
 }

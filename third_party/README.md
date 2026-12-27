@@ -45,16 +45,17 @@ The checksum was verified against the upstream release. Builds do not download d
 - `scripts/prepare-zenz.ps1` downloads and verifies the archive into ignored `out/deps/`. Builds themselves do not download anything.
 - Sources are unchanged. Parent CMake selects C++17 for llama.cpp and C++20 for our code, and disables GPU/OpenMP/native CPU detection. llama.cpp is linked only into the optional server and model tests.
 
-## upstream llama.cpp experiment
+## ARM64 llama.cpp backend
 
-The opt-in `upstream-v0.6.0` experiment uses ggml-org/llama.cpp commit
-`8345f333951c661d166b00e6f9362e553768f292` (v0.6.0), archive SHA-256
-`ea153f18923e18f47d8c52c55cde0fbc446102cccfa83356964fe7620b7c8898`.
-`patches/llama-v0.6.0-zenz.patch` ports the Japanese tokenizer changes from the
-azooKey commit above; its parent `aedb2a5e9ca3d4064148bbb919e0ddc0c1b70ab3`
-is an upstream commit. The unrelated Metal environment switch is omitted.
-The ARM64X packaging script builds a separate experimental ZIP.
-See the [ARM64 build and test instructions](../docs/DEVELOPMENT.md#arm64実験版).
+The ARM64 release uses ggml-org/llama.cpp v0.6.0.
+
+- Commit: `8345f333951c661d166b00e6f9362e553768f292`
+- Archive SHA-256: `ea153f18923e18f47d8c52c55cde0fbc446102cccfa83356964fe7620b7c8898`
+
+`patches/llama-v0.6.0-zenz.patch` ports the azooKey Japanese tokenizer changes.
+The azooKey commit above has upstream parent `aedb2a5e9ca3d4064148bbb919e0ddc0c1b70ab3`.
+The patch omits the unrelated Metal environment switch.
+See the [ARM64 build and test instructions](../docs/DEVELOPMENT.md#arm64版).
 
 ## zenz model (not bundled)
 

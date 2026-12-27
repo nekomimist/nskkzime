@@ -79,11 +79,21 @@ bool elevated() {
     const auto bytes = token_information(TokenElevation);
     return reinterpret_cast<const TOKEN_ELEVATION*>(bytes.data())->TokenIsElevated != 0;
 }
-void assert_native_x64() {
+void assert_native_platform() {
     USHORT process = 0, native = 0;
     win_check(IsWow64Process2(GetCurrentProcess(), &process, &native), "Read process architecture");
-    require(native == IMAGE_FILE_MACHINE_AMD64 && process == IMAGE_FILE_MACHINE_UNKNOWN && sizeof(void*) == 8,
-        "Native setup requires Windows x64; ARM64 experimental installations use their separate tools");
+#if defined(_M_ARM64)
+    constexpr USHORT target = IMAGE_FILE_MACHINE_ARM64;
+    OSVERSIONINFOEXW os{};
+    os.dwOSVersionInfoSize = sizeof(os);
+    os.dwBuildNumber = 22000;
+    require(VerifyVersionInfoW(&os, VER_BUILDNUMBER, VerSetConditionMask(0, VER_BUILDNUMBER, VER_GREATER_EQUAL)),
+        "ARM64 setup requires Windows 11 or later");
+#else
+    constexpr USHORT target = IMAGE_FILE_MACHINE_AMD64;
+#endif
+    require(native == target && process == IMAGE_FILE_MACHINE_UNKNOWN && sizeof(void*) == 8,
+        "Use the native nskkzime package for this Windows architecture");
 }
 void assert_install_context() {
     UINT32 size = 0;

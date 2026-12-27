@@ -11,7 +11,10 @@ $directory = Join-Path $fixture ('package ' + [char]0x65e5 + [char]0x672c + [cha
 [IO.Directory]::CreateDirectory((Join-Path $directory 'bin')) | Out-Null
 $installer = Join-Path $directory 'bin/nskkzime_setup.exe'
 [IO.File]::WriteAllText($installer, 'Fixture: must never execute.')
-@{format_version=8;architecture='x64';variant='zenz-cpu'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'manifest.json')
+$x64 = @{format_version=8;architecture='x64';variant='zenz-cpu'}
+$arm64 = @{format_version=9;architecture='arm64';variant='zenz-cpu';channel='release';installation_profile='arm64-release'}
+$onArm = ${env:ProgramFiles(Arm)} -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64'
+$(if ($onArm) { $arm64 } else { $x64 }) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'manifest.json')
 $state = @{ Calls = 0; Waits = 0; ExitCode = 0; FailStart = $false; Disposed = $false }
 function Assert-Scoop([bool]$Condition, [string]$Message) { if (-not $Condition) { throw $Message } }
 function Expect-Failure([scriptblock]$Action, [string]$Expected) {
@@ -52,7 +55,9 @@ try {
     Expect-Failure { & $ScoopScript -Action Install -PackageDirectory (Join-Path $fixture 'missing') } 'Installer not found'
     Assert-Scoop ($state.Calls -eq $calls) 'Missing package attempted to elevate.'
     @{format_version=7;architecture='arm64';variant='zenz-cpu';channel='experimental'} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'manifest.json')
-    Expect-Failure { & $ScoopScript -Action Install -PackageDirectory $directory } 'Scoop requires an x64 release package'
+    Expect-Failure { & $ScoopScript -Action Install -PackageDirectory $directory } 'Scoop requires the native'
+    $(if ($onArm) { $x64 } else { $arm64 }) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $directory 'manifest.json')
+    Expect-Failure { & $ScoopScript -Action Install -PackageDirectory $directory } 'Scoop requires the native'
     Assert-Scoop ($state.Calls -eq $calls) 'Experimental ARM64 package attempted to elevate.'
     if ($NativeSetup) {
         # The real entry point rejects a different user before any OS writes.
